@@ -1,0 +1,10 @@
+{"query":"数据库 索引 查询","positive":{"text":"数据库索引通过有序结构减少查询需要读取的数据页。","title":"数据库索引教学示例"},"negative":{"text":"数据库 查询 索引 数据库 查询 索引，这是一串没有说明机制的关键词。","title":"关键词列表"},"metadata":{"toy":true,"note":"人工编写的教学数据，不是真实论文证据"}}
+{"query":"写时复制 内存","positive":{"text":"写时复制让父子进程先共享内存页面，发生写操作时再复制。","title":"写时复制内存示例"},"negative":{"text":"写时复制 内存 写时复制 内存；此段仅列出词语。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"网络 背压 缓冲","positive":{"text":"网络服务通过背压限制待发送缓冲增长，处理慢速接收端。","title":"网络背压缓冲示例"},"negative":{"text":"网络 背压 缓冲 网络 背压 缓冲，下面是无关的天气描述。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"日志 复制 一致性","positive":{"text":"日志复制通过多数派提交帮助副本按同一顺序应用操作。","title":"日志复制一致性示例"},"negative":{"text":"日志 复制 一致性 日志 复制 一致性，未提供相关解释。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"缓存 淘汰 策略","positive":{"text":"缓存淘汰策略根据访问历史选择需要移出的数据。","title":"缓存淘汰策略示例"},"negative":{"text":"缓存 淘汰 策略 缓存 淘汰 策略，这里只重复检索词。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"排序 模型 评估","positive":{"text":"排序模型评估需要独立问题集合及人工相关性标注。","title":"排序模型评估示例"},"negative":{"text":"排序 模型 评估 排序 模型 评估，后文讨论烹饪。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"事务 隔离 读写","positive":{"text":"事务隔离定义并发读写之间允许观察到的数据状态。","title":"事务隔离读写示例"},"negative":{"text":"事务 隔离 读写 事务 隔离 读写；没有实际定义。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"证据 引用 验证","positive":{"text":"证据引用验证需要确认引文能在保存的来源文本中找到。","title":"证据引用验证示例"},"negative":{"text":"证据 引用 验证 证据 引用 验证，以下仅为装饰文字。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"语义 检索 向量","positive":{"text":"语义检索使用向量表示估计查询与文本的相似性。","title":"语义检索向量示例"},"negative":{"text":"语义 检索 向量 语义 检索 向量，但没有解释。","title":"关键词列表"},"metadata":{"toy":true}}
+{"query":"任务 调度 公平","positive":{"text":"公平调度需要平衡不同任务获得处理资源的机会。","title":"任务调度公平示例"},"negative":{"text":"任务 调度 公平 任务 调度 公平，下一段是购物清单。","title":"关键词列表"},"metadata":{"toy":true}}

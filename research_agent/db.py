@@ -1,0 +1,223 @@
+"""Small transactional document store; all research records are project-scoped."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def uid() -> str:
+    return uuid4().hex
+
+
+class NotFoundError(ValueError):
+    pass
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.lock = threading.RLock()
+        with self.connect() as conn:
+            conn.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS records (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                    kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS records_scope ON records(project_id,kind,created_at);
+                CREATE TABLE IF NOT EXISTS pdf_assets (
+                    project_id TEXT NOT NULL, document_id TEXT NOT NULL,
+                    sha256 TEXT NOT NULL, pdf BLOB NOT NULL, page_count INTEGER NOT NULL,
+                    PRIMARY KEY(project_id, document_id));
+                CREATE TABLE IF NOT EXISTS pdf_pages (
+                    project_id TEXT NOT NULL, document_id TEXT NOT NULL,
+                    page_number INTEGER NOT NULL, text TEXT NOT NULL,
+                    PRIMARY KEY(project_id, document_id, page_number));
+                CREATE TABLE IF NOT EXISTS visual_page_vectors (
+                    project_id TEXT NOT NULL, document_id TEXT NOT NULL,
+                    page_number INTEGER NOT NULL, model_id TEXT NOT NULL,
+                    pdf_sha256 TEXT NOT NULL, render_version TEXT NOT NULL,
+                    image_sha256 TEXT NOT NULL, vector_json TEXT NOT NULL,
+                    PRIMARY KEY(project_id, document_id, page_number, model_id, render_version));
+                CREATE TABLE IF NOT EXISTS visual_page_multivectors (
+                    project_id TEXT NOT NULL, document_id TEXT NOT NULL,
+                    page_number INTEGER NOT NULL, model_id TEXT NOT NULL,
+                    pdf_sha256 TEXT NOT NULL, render_version TEXT NOT NULL,
+                    image_sha256 TEXT NOT NULL, token_count INTEGER NOT NULL, dimension INTEGER NOT NULL,
+                    compressed_vectors BLOB NOT NULL,
+                    PRIMARY KEY(project_id, document_id, page_number, model_id, render_version));
+                PRAGMA user_version=1;
+            """)
+
+    @contextmanager
+    def connect(self):
+        conn = sqlite3.connect(self.path, timeout=30)
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def projects(self) -> list[dict]:
+        with self.connect() as conn:
+            values = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM projects")]
+        return sorted(values, key=lambda item: item["updated_at"], reverse=True)
+
+    def project(self, project_id: str) -> dict:
+        with self.connect() as conn:
+            row = conn.execute("SELECT payload FROM projects WHERE id=?", (project_id,)).fetchone()
+        if not row:
+            raise NotFoundError("课题不存在")
+        return json.loads(row[0])
+
+    def create_project(self, title: str, question: str, scope: str = "") -> dict:
+        result = dict(
+            id=uid(),
+            title=title,
+            question=question,
+            scope=scope,
+            archived=False,
+            created_at=now(),
+            updated_at=now(),
+        )
+        with self.lock, self.connect() as conn:
+            conn.execute(
+                "INSERT INTO projects VALUES (?,?)", (result["id"], json.dumps(result, ensure_ascii=False))
+            )
+        return result
+
+    def update_project(self, project_id: str, fields: dict) -> dict:
+        with self.lock:
+            item = self.project(project_id)
+            item.update(fields, updated_at=now())
+            with self.connect() as conn:
+                conn.execute(
+                    "UPDATE projects SET payload=? WHERE id=?",
+                    (json.dumps(item, ensure_ascii=False), project_id),
+                )
+            return item
+
+    def list(self, project_id: str, kind: str) -> list[dict]:
+        self.project(project_id)
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT payload FROM records WHERE project_id=? AND kind=? ORDER BY created_at,rowid",
+                (project_id, kind),
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def pdf_asset(self, project_id: str, document_id: str, *, include_data: bool = False):
+        self.get(project_id, "document", document_id)
+        columns = "sha256, page_count, pdf" if include_data else "sha256, page_count"
+        with self.connect() as conn:
+            row = conn.execute(
+                f"SELECT {columns} FROM pdf_assets WHERE project_id=? AND document_id=?",
+                (project_id, document_id),
+            ).fetchone()
+        if row is None:
+            return None
+        result = {"sha256": row[0], "page_count": row[1]}
+        if include_data:
+            result["pdf"] = row[2]
+        return result
+
+    def get(self, project_id: str, kind: str, record_id: str) -> dict:
+        with self.connect() as conn:
+            return self.get_in_transaction(conn, project_id, kind, record_id)
+
+    @staticmethod
+    def get_in_transaction(conn, project_id: str, kind: str, record_id: str) -> dict:
+        row = conn.execute(
+            "SELECT payload FROM records WHERE id=? AND project_id=? AND kind=?",
+            (record_id, project_id, kind),
+        ).fetchone()
+        if not row:
+            raise NotFoundError("记录不存在或不属于当前课题")
+        return json.loads(row[0])
+
+    def put(self, project_id: str, kind: str, payload: dict, record_id: str | None = None) -> dict:
+        return self.put_many(project_id, [(kind, payload, record_id)])[0]
+
+    def put_many(self, project_id: str, items: list[tuple[str, dict, str | None]]) -> list[dict]:
+        with self.lock, self.connect() as conn:
+            return self.put_many_in_transaction(conn, project_id, items)
+
+    @staticmethod
+    def put_many_in_transaction(
+        conn, project_id: str, items: list[tuple[str, dict, str | None]]
+    ) -> list[dict]:
+        """Write to a caller-owned transaction; the caller controls commit/rollback."""
+        if not conn.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone():
+            raise NotFoundError("课题不存在")
+        result = []
+        for kind, payload, record_id in items:
+            item = dict(payload)
+            item.update(id=record_id or payload.get("id") or uid(), project_id=project_id)
+            item.setdefault("created_at", now())
+            existing = conn.execute(
+                "SELECT project_id,kind FROM records WHERE id=?", (item["id"],)
+            ).fetchone()
+            if existing and existing != (project_id, kind):
+                raise ValueError("不能覆盖其他课题或其他类型的记录")
+            conn.execute(
+                "INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                (item["id"], project_id, kind, json.dumps(item, ensure_ascii=False), item["created_at"]),
+            )
+            result.append(item)
+        return result
+
+    def update(self, project_id: str, kind: str, record_id: str, fields: dict) -> dict:
+        with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            item = self.get_in_transaction(conn, project_id, kind, record_id)
+            item.update(fields, updated_at=now())
+            return self.put_many_in_transaction(conn, project_id, [(kind, item, record_id)])[0]
+
+    def audit(self, project_id: str, action: str, entity_id: str, before: dict | None, after: dict | None):
+        self.put(project_id, "audit", dict(action=action, entity_id=entity_id, before=before, after=after))
+
+    def audited_update(self, project_id: str, kind: str, record_id: str, fields: dict, action: str):
+        """Commit a mutation and its before/after audit in the same SQLite transaction."""
+        with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            before = self.get_in_transaction(conn, project_id, kind, record_id)
+            after = {**before, **fields, "updated_at": now()}
+            return self.put_many_in_transaction(
+                conn,
+                project_id,
+                [
+                    (kind, after, record_id),
+                    ("audit", dict(action=action, entity_id=record_id, before=before, after=after), None),
+                ],
+            )[0]
+
+    def event(self, project_id: str, run_id: str, stage: str, message: str, **fields) -> dict:
+        with self.lock:
+            run = self.get(project_id, "run", run_id)
+            events = run.get("events", [])
+            events.append(dict(time=now(), stage=stage, message=message))
+            return self.update(project_id, "run", run_id, dict(events=events[-300:], stage=stage, **fields))
+
+    def recover(self):
+        for project in self.projects():
+            for run in self.list(project["id"], "run"):
+                if run["status"] in ("queued", "running"):
+                    self.event(
+                        project["id"],
+                        run["id"],
+                        run["stage"],
+                        "服务已重启，任务保留检查点，等待手动恢复。",
+                        status="paused",
+                    )
