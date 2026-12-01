@@ -438,13 +438,24 @@ def test_unified_fusion_deduplicates_page_text_and_does_not_invent_page_mappings
     pages = [{"id": "d:p1", "document_id": "d", "page_number": 1, "title": "doc", "text": "a b", "locator": "第 1 页"}]
     chunks = [
         {"id": "a", "document_id": "d", "title": "doc", "text": "a", "locator": "第 1 页 · 字符 1–1"},
-        {"id": "b", "document_id": "d", "title": "doc", "text": "b", "locator": "第 1 页 · 字符 2–2"},
-        {"id": "c", "document_id": "d", "title": "doc", "text": "c", "locator": "正文 · 字符 3–3"},
+        {
+            "id": "duplicate-a",
+            "document_id": "d",
+            "title": "doc",
+            "text": "a",
+            "locator": "第 1 页 · 字符 2–2",
+        },
+        {"id": "b", "document_id": "d", "title": "doc", "text": "b", "locator": "第 1 页 · 字符 3–3"},
+        {"id": "c", "document_id": "d", "title": "doc", "text": "c", "locator": "正文 · 字符 4–4"},
+        {"id": "d", "document_id": "d", "title": "doc", "text": "d", "locator": "第 1 页 · 字符 5–5"},
+        {"id": "e", "document_id": "d", "title": "doc", "text": "e", "locator": "第 1 页 · 字符 6–6"},
     ]
     result = fuse_results(chunks, pages, [{"id": "d:p1"}, {"id": "foreign:p1"}], [], limit=8)
     assert [item["id"] for item in result] == ["d:p1", "chunk:c"]
     assert result[0]["ranks"] == {"text": 1, "visual": 1}
     assert result[0]["quote"] == "a" and result[0]["chunk_id"] == "a"
+    assert [excerpt["chunk_id"] for excerpt in result[0]["text_evidence"]] == ["a", "b", "d"]
+    assert result[0]["score"] == pytest.approx(2 / 61)
     assert result[1]["ranks"] == {"text": 2}
 
 

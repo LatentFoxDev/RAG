@@ -319,7 +319,8 @@ def rerank_candidates(store, project_id, query, query_image, candidates, pages, 
                 image.load()
                 rendered = image.convert("RGB")
             page_count += 1
-            text = item.get("quote") or page.get("text", "")
+            excerpts = "\n\n".join(evidence["quote"] for evidence in item.get("text_evidence", ()))
+            text = excerpts or item.get("quote") or page.get("text", "")
             documents.append({"text": f"{title}\n{text[:MAX_DOCUMENT_CHARS]}", "image": rendered})
         elif item.get("kind") == "chunk":
             text = item.get("text", "")[:MAX_DOCUMENT_CHARS]

@@ -21,7 +21,7 @@ import {
 import { CitedAnswer } from './CitedAnswer';
 import type { ViewProps } from './context';
 import { imageBase64, PagePreview } from './MultimodalView';
-import type { RetrievalAnswer } from './types';
+import type { PageTextEvidence, RetrievalAnswer } from './types';
 import './SearchAnswer.css';
 
 interface CommonResult {
@@ -37,7 +37,9 @@ interface CommonResult {
   rerank_score?: number;
   round_hits?: { round: number; rank: number }[];
 }
-type Result = (CommonResult & { kind: 'page'; page_number: number }) | (CommonResult & { kind: 'chunk' });
+type Result =
+  | (CommonResult & { kind: 'page'; page_number: number; text_evidence?: PageTextEvidence[] })
+  | (CommonResult & { kind: 'chunk' });
 interface MultiRoundTrace {
   status: 'completed' | 'incomplete' | 'not_run';
   stop_reason: string;
@@ -467,23 +469,46 @@ export function UnifiedSearchView({
                           </div>
                           <h3>{result.title}</h3>
                           {result.text && <p className="qa-excerpt">{result.text}</p>}
-                          <div className="qa-evidence-actions">
-                            {result.quote && (
-                              <button
-                                type="button"
-                                className="qa-text-link"
-                                onClick={() =>
-                                  openDocument(
-                                    result.document_id,
-                                    result.quote || undefined,
-                                    result.chunk_locator || result.locator,
-                                  )
-                                }
-                              >
-                                查看文字原文
-                                <ArrowUpRight size={13} />
-                              </button>
+                          {result.kind === 'page' &&
+                            result.text_evidence &&
+                            result.text_evidence.length > 1 && (
+                              <details>
+                                <summary>查看 {result.text_evidence.length} 段命中文字</summary>
+                                {result.text_evidence.map((excerpt) => (
+                                  <div key={excerpt.chunk_id}>
+                                    <p className="qa-excerpt">{excerpt.quote}</p>
+                                    <button
+                                      type="button"
+                                      className="qa-text-link"
+                                      onClick={() =>
+                                        openDocument(result.document_id, excerpt.quote, excerpt.locator)
+                                      }
+                                    >
+                                      查看原文 · {excerpt.locator}
+                                      <ArrowUpRight size={13} />
+                                    </button>
+                                  </div>
+                                ))}
+                              </details>
                             )}
+                          <div className="qa-evidence-actions">
+                            {result.quote &&
+                              (result.kind === 'chunk' || (result.text_evidence?.length ?? 0) <= 1) && (
+                                <button
+                                  type="button"
+                                  className="qa-text-link"
+                                  onClick={() =>
+                                    openDocument(
+                                      result.document_id,
+                                      result.quote || undefined,
+                                      result.chunk_locator || result.locator,
+                                    )
+                                  }
+                                >
+                                  查看文字原文
+                                  <ArrowUpRight size={13} />
+                                </button>
+                              )}
                             <details>
                               <summary>查看命中来源</summary>
                               {result.retrieval_rank != null && (
@@ -660,9 +685,25 @@ export function UnifiedSearchView({
                           {source.locator}
                           {source.kind === 'page_image' ? ' · 同时提供原页图片' : ''}
                         </p>
-                        <p className="source-text">
-                          {source.text || '该页没有可提取文字，模型读取原页图片。'}
-                        </p>
+                        {source.text_evidence?.map((excerpt) => (
+                          <div key={excerpt.chunk_id}>
+                            <button
+                              type="button"
+                              className="qa-text-link"
+                              onClick={() => openDocument(source.document_id, excerpt.quote, excerpt.locator)}
+                            >
+                              文字原文 · {excerpt.locator}
+                              <ArrowUpRight size={13} />
+                            </button>
+                            <p className="source-text">{excerpt.quote}</p>
+                          </div>
+                        ))}
+                        {(source.text || !source.text_evidence?.length) &&
+                          !source.text_evidence?.some((excerpt) => excerpt.quote === source.text) && (
+                            <p className="source-text">
+                              {source.text || '该页没有可提取文字，模型读取原页图片。'}
+                            </p>
+                          )}
                         <button
                           type="button"
                           className="qa-text-link"

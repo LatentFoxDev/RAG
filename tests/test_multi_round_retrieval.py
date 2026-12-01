@@ -86,6 +86,25 @@ def test_query_dedup_and_repeated_rounds_do_not_add_unlimited_votes():
     assert repeated[0]["id"] == "b" and len(repeated[0]["round_hits"]) == 3
 
 
+def test_followup_adds_distinct_excerpts_to_the_same_page_without_extra_votes():
+    def page(chunk_ids):
+        return {
+            **result("paper:p1", chunk_ids[0]),
+            "kind": "page",
+            "text_evidence": [
+                {"chunk_id": chunk_id, "quote": chunk_id, "locator": "第 1 页"} for chunk_id in chunk_ids
+            ],
+        }
+
+    first = {"results": [page(["caption", "method"])]}
+    follow = {"results": [page(["method", "finding", "extra"])]}
+    (merged,) = merge_rounds([first, follow], 8)
+    assert [excerpt["chunk_id"] for excerpt in merged["text_evidence"]] == ["caption", "method", "finding"]
+    assert merged["quote"] == "caption"
+    assert merged["score"] == pytest.approx(2 / 61)
+    assert len(first["results"][0]["text_evidence"]) == 2
+
+
 def test_followup_text_reranker_failure_retains_first_round_and_reports_incomplete():
     from research_agent.neural_ranker import NeuralRankerError
 

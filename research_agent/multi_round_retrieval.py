@@ -19,6 +19,7 @@ from .multimodal import RRF_K
 from .neural_ranker import NeuralRankerError
 from .schemas import StrictModel
 from .semantic import EmbeddingError
+from .unified_retrieval import merge_page_text_evidence
 from .visual_encoder import VisualModelError
 
 MAX_FOLLOWUPS = 2
@@ -247,6 +248,10 @@ def merge_rounds(rounds: list[dict], limit: int) -> list[dict]:
                 for field in ("quote", "chunk_id", "chunk_locator", "text_rerank_score", "text_rerank_model"):
                     if field in item:
                         items[key][field] = item[field]
+            if item.get("text_evidence"):
+                items[key]["text_evidence"] = merge_page_text_evidence(
+                    items[key].get("text_evidence", ()), item["text_evidence"]
+                )
             hits[key].append({"round": round_index + 1, "rank": rank})
             if round_index == 0:
                 first_ranks[key] = rank

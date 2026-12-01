@@ -42,6 +42,11 @@ export interface VisualReference {
   pdf_sha256: string;
   image_sha256: string;
 }
+export interface PageTextEvidence {
+  chunk_id: string;
+  locator: string;
+  quote: string;
+}
 export interface AnswerSource {
   source_id: string;
   document_id: string;
@@ -51,6 +56,7 @@ export interface AnswerSource {
   text: string;
   chunk_id?: string;
   page_number?: number;
+  text_evidence?: PageTextEvidence[];
 }
 export interface RetrievalAnswer {
   snapshot_id: string;

@@ -58,6 +58,8 @@ Multimodal page retrieval: PDF uploads retain the original bytes and page text, 
 
 Unified retrieval: `POST /projects/{id}/retrieve/unified` accepts `{query?:string,image_base64?:string,limit?:number}`. When the optional Qwen3-VL reranker is configured locally or over an authenticated SSH tunnel, it scores the fused candidate window after optional follow-up retrieval. PDF pages are rendered from project-scoped stored originals, while non-page candidates are scored as text. A remote service receives the question and candidate page images and text. Reranked results include `retrieval_rank`, `retrieval_score` and `rerank_score`; these scores are not calibrated probabilities. `trace.multimodal_rerank.status` is `completed`, `not_run`, or `failed`; `trace.multimodal_rerank_remote` records remote configuration. On failure the original ranking is returned with an explicit warning; no image-based answer or citation verification is implied.
 
+统一检索的 PDF 页候选可带 `text_evidence:[{chunk_id,locator,quote}]`，按文字排名保留同页最多三段不同的命中原文。每页在文字榜只计一次名次，已有 `quote`、`chunk_id` 和 `chunk_locator` 仍指向排名最高的片段。重排和答复均可以读取这些片段。答复的页面来源也可带 `text_evidence`，它与 `text` 中的页级上下文合计最多 3000 个字符。
+
 ### Reuse the inspected retrieval batch
 
 `POST /projects/{id}/retrieve/unified` additionally returns `snapshot_id` (32 hexadecimal characters). The server stores the exact question, final returned candidates and retrieval trace. It binds a revision of the project's documents, chunks, PDF originals and page text. The result list is the answer's candidate boundary; the client cannot submit replacement evidence. Snapshots expire after seven days. A source change during retrieval returns HTTP 409 instead of freezing inconsistent results.

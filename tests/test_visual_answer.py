@@ -156,6 +156,31 @@ def test_project_scope_and_invalid_or_unseen_references_are_rejected(tmp_path):
         assert not _bind_claims(output, sources, [])[0]  # Image wasn't actually supplied.
 
 
+def test_page_text_citations_match_one_supplied_excerpt():
+    source = {
+        "source_id": "P1",
+        "kind": "page_text",
+        "document_id": "paper",
+        "page_number": 1,
+        "locator": "第 1 页",
+        "text": "Page introduction.",
+        "text_evidence": [{"quote": "Figure caption"}, {"quote": "Method details"}],
+    }
+    output = VisualAnswerOutput.model_validate(
+        {
+            "status": "answerable",
+            "claims": [
+                {"text": "valid", "references": [{"source_id": "P1", "quote": "Method details"}]},
+                {"text": "invalid", "references": [{"source_id": "P1", "quote": "caption Method"}]},
+            ],
+        }
+    )
+    claims, citations, _, rejected = _bind_claims(output, [source], [])
+    assert [claim["text"] for claim in claims] == ["valid"]
+    assert citations[0]["quote"] == "Method details"
+    assert rejected == 1
+
+
 def test_text_references_require_real_verbatim_source():
     sources = [
         {

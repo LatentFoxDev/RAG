@@ -88,6 +88,63 @@ describe('unified search', () => {
     expect(openDocument).toHaveBeenCalledWith('d1', '实验原文', '正文 · 字符 1–4');
   });
 
+  it('shows three separately locatable excerpts on one page result', async () => {
+    const openDocument = vi.fn();
+    const text_evidence = [
+      { chunk_id: 'c1', quote: '测试集指标图注', locator: '第 1 页 · 字符 1–8' },
+      { chunk_id: 'c2', quote: '实验设置原文', locator: '第 1 页 · 字符 11–18' },
+      { chunk_id: 'c3', quote: '消融结果原文', locator: '第 1 页 · 字符 21–28' },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        response({
+          results: [
+            {
+              id: 'd1:p1',
+              kind: 'page',
+              page_number: 1,
+              document_id: 'd1',
+              title: '原始论文',
+              text: '提取的页面文字',
+              locator: '第 1 页',
+              quote: text_evidence[0].quote,
+              chunk_locator: text_evidence[0].locator,
+              text_evidence,
+              ranks: { text: 1, visual: 1 },
+            },
+          ],
+          trace: { warnings: [], indexed_now: { visual: 0, image: 0 } },
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(
+      <UnifiedSearchView
+        workspace={makeWorkspace()}
+        perform={async (_key, task) => {
+          await task();
+          return true;
+        }}
+        openDocument={openDocument}
+        query="实验问题"
+        onQueryChange={() => {}}
+        onChat={() => {}}
+        onAdvanced={() => {}}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '检索资料' }));
+    await user.click(await screen.findByText('查看 1 条证据'));
+    const article = screen.getByRole('article');
+    await user.click(within(article).getByText('查看 3 段命中文字'));
+    for (const excerpt of text_evidence) {
+      expect(within(article).getByText(excerpt.quote)).toBeVisible();
+    }
+    await user.click(within(article).getByRole('button', { name: '查看原文 · 第 1 页 · 字符 21–28' }));
+    expect(openDocument).toHaveBeenCalledWith('d1', '消融结果原文', '第 1 页 · 字符 21–28');
+  });
+
   it('explains model use and shows grounded follow-up decisions without claiming proof', async () => {
     const workspace = makeWorkspace();
     vi.stubGlobal(

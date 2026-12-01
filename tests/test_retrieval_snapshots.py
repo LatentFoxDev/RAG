@@ -282,3 +282,68 @@ def test_saved_pdf_candidates_bind_real_page_or_text_without_retrieval(workspace
         assert data["used_sources"][0]["kind"] == "page_text"
         assert not model.calls[0][1].get("images")
         assert data["citations"][0]["document_id"] == uploaded["id"]
+
+
+def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, monkeypatch):
+    from research_agent.documents import chunk_text
+
+    client, app, pid, _, model = workspace
+    monkeypatch.setattr(
+        "research_agent.documents.chunk_text", lambda text: chunk_text(text, chunk_size=75, overlap=0)
+    )
+    passages = [
+        "Figure caption: relevant information is measured in long contexts.",
+        "Body: context position affects how relevant information is used.",
+        "Method: we measured information retrieval in each prompt context.",
+        "Appendix note: context information is available in all trials.",
+    ]
+    buffer = BytesIO()
+    canvas = Canvas(buffer, pagesize=(500, 300), invariant=1)
+    for index, passage in enumerate(passages):
+        canvas.drawString(10, 250 - index * 20, passage)
+    canvas.showPage()
+    canvas.save()
+    upload = client.post(
+        f"/api/projects/{pid}/documents/upload",
+        files={"file": ("paper.pdf", buffer.getvalue(), "application/pdf")},
+    )
+    assert upload.status_code == 201, upload.text
+    document_id = upload.json()["id"]
+    stored = {
+        chunk["text"]: chunk
+        for chunk in app.state.store.list(pid, "chunk")
+        if chunk["document_id"] == document_id
+    }
+
+    async def ordered_chunks(*args, **kwargs):
+        return [stored[passage] for passage in passages]
+
+    class Reranker:
+        identity = "fixture-reranker"
+
+        def predict(self, query, documents):
+            assert len(documents) == 1 and "image" in documents[0]
+            text = documents[0]["text"]
+            assert all(passage in text for passage in passages[:3])
+            assert passages[3] not in text
+            return [1.0]
+
+    monkeypatch.setattr(app.state.engine, "retrieve", ordered_chunks)
+    app.state.multimodal_reranker = Reranker()
+    batch = retrieve(client, pid)
+    (page,) = batch["results"]
+    assert page["ranks"] == {"text": 1}
+    assert [item["quote"] for item in page["text_evidence"]] == passages[:3]
+    assert batch["trace"]["multimodal_rerank"]["status"] == "completed"
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Answering should reuse the saved candidate")
+
+    monkeypatch.setattr(app.state.engine, "retrieve", forbidden)
+    response = answer(client, pid, batch["snapshot_id"])
+    assert response.status_code == 200, response.text
+    (used_page,) = response.json()["used_sources"]
+    assert used_page["source_id"] == "P1"
+    assert used_page["text_evidence"] == page["text_evidence"]
+    for payload, _ in model.calls:
+        assert payload["sources"][0]["text_evidence"] == page["text_evidence"]

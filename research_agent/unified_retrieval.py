@@ -6,7 +6,29 @@ import re
 
 from .multimodal import RRF_K
 
+MAX_PAGE_TEXT_EVIDENCE = 3
 _PAGE_LOCATOR = re.compile(r"^第\s*(\d+)\s*页\s*·")
+
+
+def chunk_page_id(chunk):
+    match = _PAGE_LOCATOR.match(chunk.get("locator", ""))
+    return f"{chunk['document_id']}:p{int(match.group(1))}" if match else ""
+
+
+def merge_page_text_evidence(existing, incoming):
+    """Keep distinct excerpts in priority order, independently of page ranking."""
+    excerpts, chunk_ids, quotes = [], set(), set()
+    for excerpt in (*existing, *incoming):
+        chunk_id = excerpt["chunk_id"]
+        quote = " ".join(excerpt["quote"].split())
+        if not quote or chunk_id in chunk_ids or quote in quotes:
+            continue
+        excerpts.append(excerpt)
+        chunk_ids.add(chunk_id)
+        quotes.add(quote)
+        if len(excerpts) == MAX_PAGE_TEXT_EVIDENCE:
+            break
+    return excerpts
 
 
 def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
@@ -34,6 +56,7 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
                 "quote": None,
                 "chunk_id": None,
                 "chunk_locator": None,
+                "text_evidence": [],
                 "ranks": {},
             }
         return results[page_id]
@@ -43,12 +66,15 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
             {"text_rerank_score": chunk["neural_score"], "text_rerank_model": chunk.get("neural_model", "CrossEncoder")}
             if "neural_score" in chunk else {}
         )
-        match = _PAGE_LOCATOR.match(chunk.get("locator", ""))
-        page_id = f"{chunk['document_id']}:p{int(match.group(1))}" if match else ""
+        page_id = chunk_page_id(chunk)
         if page_id in pages_by_id:
-            if page_id in rankings["text"]:
-                continue
             result = ensure_page(page_id)
+            result["text_evidence"] = merge_page_text_evidence(
+                result["text_evidence"],
+                [{"chunk_id": chunk["id"], "quote": chunk["text"], "locator": chunk["locator"]}],
+            )
+            if result["chunk_id"] is not None:
+                continue
             result.update(quote=chunk["text"], chunk_id=chunk["id"], chunk_locator=chunk["locator"], **text_rerank)
             key = page_id
         else:
