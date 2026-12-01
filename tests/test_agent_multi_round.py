@@ -166,6 +166,10 @@ def test_full_sqlite_graph_multi_round_and_no_new_early_stop(tmp_path, novel):
         assert client.post(route, json={"question": "问题", "max_followups": 4}).status_code == 422
 
         async def read_checkpoint():
+            # The report can be published before LangGraph saves its final checkpoint.
+            task = app.state.engine.tasks.get(rid)
+            if task is not None:
+                await asyncio.wait_for(asyncio.shield(task), timeout=5)
             async with AsyncSqliteSaver.from_conn_string(
                 str(settings.data_dir / "checkpoints.sqlite")
             ) as saver:
@@ -173,7 +177,7 @@ def test_full_sqlite_graph_multi_round_and_no_new_early_stop(tmp_path, novel):
                 snapshot = await graph.aget_state({"configurable": {"thread_id": rid}})
                 return snapshot.values
 
-        restored = asyncio.run(read_checkpoint())
+        restored = client.portal.call(read_checkpoint)
         assert restored["rounds"] == (4 if novel else 2)
         assert len(restored["seen_chunk_ids"]) == (4 if novel else 1)
         assert restored["last_followup_new_count"] == (1 if novel else 0)
