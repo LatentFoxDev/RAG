@@ -60,6 +60,8 @@ Unified retrieval: `POST /projects/{id}/retrieve/unified` accepts `{query?:strin
 
 统一检索的 PDF 页候选可带 `text_evidence:[{chunk_id,locator,quote}]`，按文字排名保留同页最多三段不同的命中原文。每页在文字榜只计一次名次，已有 `quote`、`chunk_id` 和 `chunk_locator` 仍指向排名最高的片段。重排和答复均可以读取这些片段。答复的页面来源也可带 `text_evidence`，它与 `text` 中的页级上下文合计最多 3000 个字符。
 
+文字候选可带 `section_path`、`matched_sentence` 与 `match_span`。`match_span` 使用保存的文本块内从零开始的 Unicode 字符区间 `[start,end)`。句子用于评分，引用使用保存的段落块及原页定位。搜索诊断的 `corpus_chunks` 统计段落块，`corpus_sentences` 统计实际参与评分的句子级片段。
+
 ### Reuse the inspected retrieval batch
 
 `POST /projects/{id}/retrieve/unified` additionally returns `snapshot_id` (32 hexadecimal characters). The server stores the exact question, final returned candidates and retrieval trace. It binds a revision of the project's documents, chunks, PDF originals and page text. The result list is the answer's candidate boundary; the client cannot submit replacement evidence. Snapshots expire after seven days. A source change during retrieval returns HTTP 409 instead of freezing inconsistent results.

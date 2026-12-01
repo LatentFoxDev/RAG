@@ -63,19 +63,32 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
 
     for chunk in text_chunks:
         text_rerank = (
-            {"text_rerank_score": chunk["neural_score"], "text_rerank_model": chunk.get("neural_model", "CrossEncoder")}
-            if "neural_score" in chunk else {}
+            {
+                "text_rerank_score": chunk["neural_score"],
+                "text_rerank_model": chunk.get("neural_model", "CrossEncoder"),
+            }
+            if "neural_score" in chunk
+            else {}
         )
         page_id = chunk_page_id(chunk)
+        match = {
+            key: chunk[key] for key in ("section_path", "matched_sentence", "match_span") if key in chunk
+        }
         if page_id in pages_by_id:
             result = ensure_page(page_id)
             result["text_evidence"] = merge_page_text_evidence(
                 result["text_evidence"],
-                [{"chunk_id": chunk["id"], "quote": chunk["text"], "locator": chunk["locator"]}],
+                [{"chunk_id": chunk["id"], "quote": chunk["text"], "locator": chunk["locator"], **match}],
             )
             if result["chunk_id"] is not None:
                 continue
-            result.update(quote=chunk["text"], chunk_id=chunk["id"], chunk_locator=chunk["locator"], **text_rerank)
+            result.update(
+                quote=chunk["text"],
+                chunk_id=chunk["id"],
+                chunk_locator=chunk["locator"],
+                **text_rerank,
+                **match,
+            )
             key = page_id
         else:
             key = f"chunk:{chunk['id']}"
@@ -93,6 +106,7 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
                 "chunk_locator": chunk["locator"],
                 "ranks": {},
                 **text_rerank,
+                **match,
             }
         rankings["text"].append(key)
 

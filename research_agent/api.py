@@ -724,6 +724,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         from .long_text_embeddings import LONG_MODEL_ID
         from .retrieval import rank_pool
         from .semantic import retrieve_pool
+        from .structured_chunks import expand_sentence_hits, search_sentences
 
         started = perf_counter()
         if data.year_from is not None and data.year_to is not None and data.year_from > data.year_to:
@@ -744,13 +745,14 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             and (data.year_to is None or (doc.get("year") is not None and doc["year"] <= data.year_to))
         }
         chunks = [chunk for chunk in store.list(pid, "chunk") if chunk["document_id"] in selected_ids]
+        sentences, parents = search_sentences(chunks)
         pool = await retrieve_pool(
             data.query,
-            chunks,
+            sentences,
             engine.embedding if data.mode != "bm25" else None,
             settings.data_dir / "embedding_cache",
         )
-        results = rank_pool(pool, data.limit, data.mode)
+        results = expand_sentence_hits(rank_pool(pool, 100, data.mode), parents, data.limit)
         if data.mode == "bm25":
             for result in results:
                 result["semantic_score"] = None
@@ -775,6 +777,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             trace=dict(
                 mode=data.mode,
                 corpus_chunks=len(chunks),
+                corpus_sentences=len(sentences),
                 candidate_count=len(pool),
                 document_count=len(selected_ids),
                 elapsed_ms=round((perf_counter() - started) * 1000, 2),

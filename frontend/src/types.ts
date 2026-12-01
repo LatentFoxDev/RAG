@@ -46,6 +46,7 @@ export interface PageTextEvidence {
   chunk_id: string;
   locator: string;
   quote: string;
+  section_path?: string[];
 }
 export interface AnswerSource {
   source_id: string;
@@ -56,6 +57,7 @@ export interface AnswerSource {
   text: string;
   chunk_id?: string;
   page_number?: number;
+  section_path?: string[];
   text_evidence?: PageTextEvidence[];
 }
 export interface RetrievalAnswer {

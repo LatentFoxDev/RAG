@@ -54,7 +54,7 @@ def add_document(
     pdf_data: bytes | None = None,
     pdf_pages: list[str] | None = None,
 ) -> dict:
-    from .documents import chunk_text
+    from .structured_chunks import section_chunks
 
     signature = hashlib.sha256(data["content"].encode("utf-8")).hexdigest()
     pdf_signature = hashlib.sha256(pdf_data).hexdigest() if pdf_data is not None else None
@@ -84,7 +84,7 @@ def add_document(
                 "pdf_original_available": pdf_data is not None,
             },
         )
-        chunks = chunk_text(data["content"])
+        chunks = section_chunks(document["content"], document["kind"], document["metadata"])
         if not chunks and pdf_data is None:
             raise ValueError("资料没有可检索的正文")
         records = [("document", document, document_id)]
@@ -127,40 +127,45 @@ class ResearchEngine:
         )
 
     async def retrieve(self, project_id, query, limit=8, *, skip_cross_encoder=False):
+        from .structured_chunks import expand_sentence_hits, search_sentences
+
         text_reranker = not skip_cross_encoder and bool(
             self.settings.cross_encoder_url or self.settings.cross_encoder_path
         )
+        sentences, parents = search_sentences(self.store.list(project_id, "chunk"))
         candidates = await hybrid_retrieve(
             query,
-            self.store.list(project_id, "chunk"),
+            sentences,
             self.embedding,
-            limit=min(100, max(30, limit * 4)) if text_reranker else limit,
+            limit=100,
             cache_dir=self.settings.data_dir / "embedding_cache",
             ranker_path=self.settings.ranker_path or None,
         )
         if text_reranker and self.settings.cross_encoder_url and candidates:
             from .neural_ranker import rerank_remote
 
-            return await asyncio.to_thread(
+            candidates = candidates[: max(30, limit * 4)]
+            candidates = await asyncio.to_thread(
                 rerank_remote,
                 query,
                 candidates,
                 self.settings.cross_encoder_url,
                 self.settings.cross_encoder_token.get_secret_value(),
-                limit,
+                len(candidates),
             )
-        if text_reranker and self.settings.cross_encoder_path and candidates:
+        elif text_reranker and self.settings.cross_encoder_path and candidates:
             from .neural_ranker import rerank_local
 
-            return await asyncio.to_thread(
+            candidates = candidates[: max(30, limit * 4)]
+            candidates = await asyncio.to_thread(
                 rerank_local,
                 query,
                 candidates,
                 self.settings.cross_encoder_path,
-                limit,
+                len(candidates),
                 self.settings.cross_encoder_device,
             )
-        return candidates
+        return expand_sentence_hits(candidates, parents, limit)
 
     def gate(self, state: ResearchState):
         run = self.store.get(state["project_id"], "run", state["run_id"])

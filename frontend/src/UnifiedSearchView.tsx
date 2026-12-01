@@ -32,6 +32,8 @@ interface CommonResult {
   locator: string;
   quote: string | null;
   chunk_locator: string | null;
+  section_path?: string[];
+  matched_sentence?: string;
   ranks: Record<string, number>;
   retrieval_rank?: number;
   rerank_score?: number;
@@ -468,7 +470,12 @@ export function UnifiedSearchView({
                             <small>{result.locator}</small>
                           </div>
                           <h3>{result.title}</h3>
-                          {result.text && <p className="qa-excerpt">{result.text}</p>}
+                          {!!result.section_path?.length && (
+                            <p className="qa-detail-note">{result.section_path.join(' › ')}</p>
+                          )}
+                          {(result.matched_sentence || result.text) && (
+                            <p className="qa-excerpt">{result.matched_sentence || result.text}</p>
+                          )}
                           {result.kind === 'page' &&
                             result.text_evidence &&
                             result.text_evidence.length > 1 && (
@@ -476,6 +483,9 @@ export function UnifiedSearchView({
                                 <summary>查看 {result.text_evidence.length} 段命中文字</summary>
                                 {result.text_evidence.map((excerpt) => (
                                   <div key={excerpt.chunk_id}>
+                                    {!!excerpt.section_path?.length && (
+                                      <p className="qa-detail-note">{excerpt.section_path.join(' › ')}</p>
+                                    )}
                                     <p className="qa-excerpt">{excerpt.quote}</p>
                                     <button
                                       type="button"
@@ -683,10 +693,14 @@ export function UnifiedSearchView({
                         </strong>
                         <p className="qa-detail-note">
                           {source.locator}
+                          {source.section_path?.length ? ` · ${source.section_path.join(' › ')}` : ''}
                           {source.kind === 'page_image' ? ' · 同时提供原页图片' : ''}
                         </p>
                         {source.text_evidence?.map((excerpt) => (
                           <div key={excerpt.chunk_id}>
+                            {!!excerpt.section_path?.length && (
+                              <p className="qa-detail-note">{excerpt.section_path.join(' › ')}</p>
+                            )}
                             <button
                               type="button"
                               className="qa-text-link"

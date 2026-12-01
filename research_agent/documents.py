@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -118,6 +119,13 @@ def _parse_pdf(
             content_scope="extracted_text" if blocks else "page_images_only",
             ocr_performed=False,
         )
+        if blocks:
+            headings = _pdf_outline_headings(reader)
+            if headings:
+                metadata["headings"] = headings
+            paragraph_starts = _pdf_paragraph_starts(data, page_texts)
+            if paragraph_starts:
+                metadata["paragraph_starts"] = paragraph_starts
         if reader.metadata and isinstance(reader.metadata.author, str) and reader.metadata.author.strip():
             metadata["authors"] = [reader.metadata.author.strip()]
         if empty_pages:
@@ -131,6 +139,64 @@ def _parse_pdf(
         raise
     except Exception as exc:
         raise DocumentError("PDF 解析失败，文件可能损坏或使用了不支持的编码。") from exc
+
+
+def _pdf_outline_headings(reader):
+    """Use a bookmark only if its title also appears as a line on its destination page."""
+    from pypdf.errors import PdfReadError
+
+    headings = {}
+    try:
+        stack = [(1, iter(reader.outline))]
+        for _ in range(5000):
+            if not stack:
+                break
+            level, items = stack[-1]
+            item = next(items, None)
+            if item is None:
+                stack.pop()
+            elif isinstance(item, list):
+                stack.append((level + 1, iter(item)))
+            else:
+                number = reader.get_destination_page_number(item)
+                title = " ".join(item.title.split())
+                if 0 <= number < len(reader.pages) and title:
+                    headings.setdefault(f"第 {number + 1} 页", {})[title] = (level, title)
+    except (AttributeError, KeyError, TypeError, ValueError, PdfReadError, RecursionError):
+        return {}
+    return headings
+
+
+def _pdf_paragraph_starts(data, page_texts):
+    """Map layout blocks to unambiguous line starts in the stored text."""
+    import pymupdf
+
+    def key(line):
+        return " ".join(unicodedata.normalize("NFKC", line).split())
+
+    starts = {}
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as pdf:
+            for index, text in enumerate(page_texts):
+                if not text:
+                    continue
+                offsets = {}
+                for match in re.finditer(r"[^\n]+", text):
+                    line = key(match[0])
+                    if len(line) >= 12:
+                        offsets.setdefault(line, []).append(match.start())
+                markers = set()
+                for block in pdf[index].get_text("blocks", flags=pymupdf.TEXTFLAGS_TEXT):
+                    first = next((key(line) for line in block[4].splitlines() if line.strip()), "")
+                    positions = offsets.get(first, ())
+                    if len(positions) == 1 and positions[0] > 0:
+                        markers.add(positions[0])
+                if markers:
+                    starts[f"第 {index + 1} 页"] = sorted(markers)
+    except (RuntimeError, ValueError, IndexError):
+        # Text extraction is still usable when the optional layout signals fail.
+        return {}
+    return starts
 
 
 def _parse_docx(title: str, data: bytes, metadata: dict[str, Any]) -> ParsedDocument:
@@ -148,13 +214,19 @@ def _parse_docx(title: str, data: bytes, metadata: dict[str, Any]) -> ParsedDocu
                 raise DocumentError("DOCX 受密码保护，请先解密后上传。")
         document = Document(BytesIO(data))
         blocks: list[str] = []
+        headings: dict = {}
         paragraph_count = table_count = 0
         total_chars = 0
         for child in document.element.body:
             if child.tag == qn("w:p"):
                 paragraph_count += 1
-                text = Paragraph(child, document).text.strip()
+                paragraph = Paragraph(child, document)
+                text = paragraph.text.strip()
                 locator = f"段落 {paragraph_count}"
+                style_id = paragraph.style.style_id if paragraph.style else ""
+                if text and (heading := re.fullmatch(r"Heading([1-9])", style_id)):
+                    name = " ".join(text.split())
+                    headings[locator] = {name: (int(heading[1]), name)}
             elif child.tag == qn("w:tbl"):
                 table_count += 1
                 table = Table(child, document)
@@ -174,6 +246,8 @@ def _parse_docx(title: str, data: bytes, metadata: dict[str, Any]) -> ParsedDocu
             content_scope="body_text",
             extraction_note="仅提取正文段落和表格；不包含批注、页眉页脚和图片文字，DOCX 不提供可靠页码。",
         )
+        if headings:
+            metadata["headings"] = headings
         return ParsedDocument(title, _check_text("\n\n".join(blocks)), "docx", metadata)
     except DocumentError:
         raise

@@ -20,6 +20,22 @@ MAX_SOURCES = 8
 MAX_PAGE_TEXT = 3000
 
 
+def _evidence_window(text, result, limit):
+    span = result.get("match_span")
+    start = 0
+    if span is not None:
+        if (
+            not isinstance(span, list)
+            or len(span) != 2
+            or any(type(value) is not int for value in span)
+            or not 0 <= span[0] < span[1] <= len(text)
+            or text[span[0] : span[1]] != result.get("matched_sentence")
+        ):
+            raise ValueError("检索命中句与保存的原文不一致，请重新检索。")
+        start = max(0, min(len(text) - limit, span[0] - max(0, limit - (span[1] - span[0])) // 2))
+    return text[start : start + limit], start
+
+
 def _resolve_page_text_evidence(store, project_id, page, result):
     evidence = result.get("text_evidence", ())[:MAX_PAGE_TEXT_EVIDENCE]
     resolved = []
@@ -32,8 +48,12 @@ def _resolve_page_text_evidence(store, project_id, page, result):
             or chunk["text"] != excerpt["quote"]
         ):
             raise ValueError("检索片段与保存的 PDF 页面或原文不一致，请重新检索。")
-        quote = chunk["text"][: remaining // (len(evidence) - index)]
-        resolved.append({"chunk_id": chunk["id"], "quote": quote, "locator": chunk["locator"]})
+        quote, start = _evidence_window(chunk["text"], excerpt, remaining // (len(evidence) - index))
+        headings = {"section_path": chunk["section_path"]} if chunk.get("section_path") else {}
+        window = {"text_window_start": start} if start else {}
+        resolved.append(
+            {"chunk_id": chunk["id"], "quote": quote, "locator": chunk["locator"], **headings, **window}
+        )
         remaining -= len(quote)
     return resolved, remaining
 
@@ -82,6 +102,9 @@ def prepare_sources(store, project_id, results, *, include_images=True):
             chunk = store.get(project_id, "chunk", result["chunk_id"])
             document = store.get(project_id, "document", chunk["document_id"])
             sid = f"T{1 + sum(source['source_id'].startswith('T') for source in sources)}"
+            text, start = _evidence_window(chunk["text"], result, MAX_PAGE_TEXT)
+            headings = {"section_path": chunk["section_path"]} if chunk.get("section_path") else {}
+            window = {"text_window_start": start} if start else {}
             sources.append(
                 {
                     "source_id": sid,
@@ -91,7 +114,9 @@ def prepare_sources(store, project_id, results, *, include_images=True):
                     "title": document["title"],
                     "locator": chunk["locator"],
                     "source_scope": source_scope(document),
-                    "text": chunk["text"][:MAX_PAGE_TEXT],
+                    "text": text,
+                    **headings,
+                    **window,
                 }
             )
     return sources, images
@@ -137,6 +162,10 @@ def _bind_claims(output, sources, images):
                 if errors or not citations:
                     invalid = True
                     break
+                if offset := source.get("text_window_start"):
+                    span = citations[0]["chunk_span"]
+                    span["start"] += offset
+                    span["end"] += offset
                 bound.append(("text", ref.source_id, {**citations[0], "source_id": ref.source_id}))
             else:
                 # Match within one supplied passage so a quote cannot cross excerpt boundaries.
@@ -288,13 +317,19 @@ def assert_sources_unchanged(store, project_id, sources):
             for excerpt in source.get("text_evidence", ()):
                 chunk = store.get(project_id, "chunk", excerpt["chunk_id"])
                 page_id = f"{source['document_id']}:p{source['page_number']}"
+                start = excerpt.get("text_window_start", 0)
+                quote = excerpt["quote"]
                 if (
                     chunk_page_id(chunk) != page_id
                     or chunk["locator"] != excerpt["locator"]
-                    or not chunk["text"].startswith(excerpt["quote"])
+                    or chunk["text"][start : start + len(quote)] != quote
+                    or chunk.get("section_path", []) != excerpt.get("section_path", [])
                 ):
                     raise ValueError("回答期间来源文字发生变化，请重新提问。")
         else:
             chunk = store.get(project_id, "chunk", source["chunk_id"])
-            if chunk["text"][:MAX_PAGE_TEXT] != source["text"]:
+            start = source.get("text_window_start", 0)
+            if chunk["text"][start : start + MAX_PAGE_TEXT] != source["text"] or chunk.get(
+                "section_path", []
+            ) != source.get("section_path", []):
                 raise ValueError("回答期间来源文字发生变化，请重新提问。")

@@ -285,12 +285,7 @@ def test_saved_pdf_candidates_bind_real_page_or_text_without_retrieval(workspace
 
 
 def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, monkeypatch):
-    from research_agent.documents import chunk_text
-
     client, app, pid, _, model = workspace
-    monkeypatch.setattr(
-        "research_agent.documents.chunk_text", lambda text: chunk_text(text, chunk_size=75, overlap=0)
-    )
     passages = [
         "Figure caption: relevant information is measured in long contexts.",
         "Body: context position affects how relevant information is used.",
@@ -300,7 +295,8 @@ def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, mon
     buffer = BytesIO()
     canvas = Canvas(buffer, pagesize=(500, 300), invariant=1)
     for index, passage in enumerate(passages):
-        canvas.drawString(10, 250 - index * 20, passage)
+        canvas.drawString(10, 270 - index * 40, f"{index + 1} Evidence Group")
+        canvas.drawString(10, 250 - index * 40, passage)
     canvas.showPage()
     canvas.save()
     upload = client.post(
