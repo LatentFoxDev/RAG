@@ -70,9 +70,7 @@ def test_service_requires_token_and_rejects_malformed_inputs(service):
         assert httpx.post(url + "/score", json=payload, headers=headers, trust_env=False).status_code == 400
     assert not model.calls
     with pytest.raises(MultimodalRerankerError):
-        RemoteQwenVLReranker(url, "wrong-fixture-token").predict(
-            {"text": "q"}, [{"text": "d"}]
-        )
+        RemoteQwenVLReranker(url, "wrong-fixture-token").predict({"text": "q"}, [{"text": "d"}])
 
 
 def test_service_rejects_oversized_body_before_reading(service):
@@ -87,8 +85,16 @@ def test_service_rejects_oversized_body_before_reading(service):
     assert not model.calls
 
 
-@pytest.mark.parametrize("url", ["http://example.org:8894", "https://127.0.0.1", "http://user@localhost",
-                                 "http://127.0.0.1/path", "http://localhost?token=x"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.org:8894",
+        "https://127.0.0.1",
+        "http://user@localhost",
+        "http://127.0.0.1/path",
+        "http://localhost?token=x",
+    ],
+)
 def test_remote_url_only_accepts_loopback_tunnels(url):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, multimodal_reranker_url=url)

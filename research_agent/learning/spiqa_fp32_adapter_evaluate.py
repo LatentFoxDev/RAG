@@ -30,20 +30,37 @@ def run(args) -> None:
     started = time.perf_counter()
     model = load_fp32_adapter(args.model, f"cuda:{local}", quantized=args.quantized, adapter=args.adapter)
     load_seconds = time.perf_counter() - started
-    measured, summary = evaluate(model, rows[args.split], args.study, f"cuda:{local}", rank=rank, world=world,
-                                 modality=args.modality)
+    measured, summary = evaluate(
+        model, rows[args.split], args.study, f"cuda:{local}", rank=rank, world=world, modality=args.modality
+    )
     profiles = [None] * world
-    dist.all_gather_object(profiles, {"rank": rank, "load_seconds": round(load_seconds, 3),
-                                     "peak_allocated_bytes": torch.cuda.max_memory_allocated(local)})
+    dist.all_gather_object(
+        profiles,
+        {
+            "rank": rank,
+            "load_seconds": round(load_seconds, 3),
+            "peak_allocated_bytes": torch.cuda.max_memory_allocated(local),
+        },
+    )
     if rank == 0:
-        write_json(args.output / "protocol.json", {
-            "input": identity, "split": args.split, "modality": args.modality,
-            "base_model": str(args.model.resolve()), "quantized": args.quantized,
-            "adapter": str(args.adapter.resolve()), "adapter_sha256": sha256_file(args.adapter / "adapter_model.safetensors"),
-            "adapter_precision": "fp32", "max_length": MAX_LENGTH,
-            "image_min_pixels": MIN_PIXELS, "image_max_pixels": MAX_PIXELS,
-            "versions": model_versions(), "gpu_profiles": profiles,
-        })
+        write_json(
+            args.output / "protocol.json",
+            {
+                "input": identity,
+                "split": args.split,
+                "modality": args.modality,
+                "base_model": str(args.model.resolve()),
+                "quantized": args.quantized,
+                "adapter": str(args.adapter.resolve()),
+                "adapter_sha256": sha256_file(args.adapter / "adapter_model.safetensors"),
+                "adapter_precision": "fp32",
+                "max_length": MAX_LENGTH,
+                "image_min_pixels": MIN_PIXELS,
+                "image_max_pixels": MAX_PIXELS,
+                "versions": model_versions(),
+                "gpu_profiles": profiles,
+            },
+        )
         write_results(args.output / "results", measured, summary)
         print(json.dumps(summary, ensure_ascii=False), flush=True)
     barrier()

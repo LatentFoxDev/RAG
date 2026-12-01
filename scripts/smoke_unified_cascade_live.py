@@ -52,12 +52,16 @@ def main():
         pid = project.json()["id"]
         with args.pdf.open("rb") as stream:
             upload = client.post(
-                f"/api/projects/{pid}/documents/upload", files={"file": (args.pdf.name, stream, "application/pdf")}
+                f"/api/projects/{pid}/documents/upload",
+                files={"file": (args.pdf.name, stream, "application/pdf")},
             )
         upload.raise_for_status()
         search = client.post(
             f"/api/projects/{pid}/retrieve/unified",
-            json={"query": "How does the position of relevant evidence affect long-context language models?", "limit": 3},
+            json={
+                "query": "How does the position of relevant evidence affect long-context language models?",
+                "limit": 3,
+            },
         )
         search.raise_for_status()
         result = search.json()
@@ -70,14 +74,22 @@ def main():
         and result["results"]
     ):
         raise ValueError(f"真实 PDF 的统一检索未完成所有预期步骤：{trace}")
-    print(json.dumps({
-        "status": "passed", "fixture": "existing PDF in isolated temporary project",
-        "temporary_data_dir": str(data_dir), "results": len(result["results"]),
-        "text_rerank": trace["text_rerank"], "visual_used": trace["visual_used"],
-        "multimodal_rerank": trace["multimodal_rerank"],
-        "multi_round_status": trace["multi_round"]["status"],
-        "seconds": round(time.perf_counter() - started, 2),
-    }, ensure_ascii=False))
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "fixture": "existing PDF in isolated temporary project",
+                "temporary_data_dir": str(data_dir),
+                "results": len(result["results"]),
+                "text_rerank": trace["text_rerank"],
+                "visual_used": trace["visual_used"],
+                "multimodal_rerank": trace["multimodal_rerank"],
+                "multi_round_status": trace["multi_round"]["status"],
+                "seconds": round(time.perf_counter() - started, 2),
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 if __name__ == "__main__":

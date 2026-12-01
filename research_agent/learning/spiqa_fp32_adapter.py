@@ -36,9 +36,14 @@ def load_fp32_adapter(model_dir: Path, device: str, *, quantized: bool, adapter:
     expected = saved
     if set(expected) != set(restored):
         expected = {name.removeprefix("base_model.model."): value for name, value in saved.items()}
-    if len(expected) != len(saved) or set(expected) != set(restored) or any(
-        restored[name].dtype != torch.float32 or not torch.equal(expected[name], restored[name].detach().cpu())
-        for name in expected
+    if (
+        len(expected) != len(saved)
+        or set(expected) != set(restored)
+        or any(
+            restored[name].dtype != torch.float32
+            or not torch.equal(expected[name], restored[name].detach().cpu())
+            for name in expected
+        )
     ):
         raise ValueError("FP32 LoRA 权重重新加载后未逐元素复现")
     model.eval()

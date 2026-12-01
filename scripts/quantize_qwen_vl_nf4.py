@@ -12,11 +12,24 @@ from pathlib import Path
 from research_agent.multimodal_reranker import _validate_checkpoint
 
 SMALL_FILES = (
-    "1_LogitScore/config.json", "1_CausalScoreHead/config.json", "README.md", "added_tokens.json",
-    "additional_chat_templates/reranker.jinja", "chat_template.jinja", "config.json",
-    "config_sentence_transformers.json", "generation_config.json", "merges.txt", "modules.json",
-    "preprocessor_config.json", "sentence_bert_config.json", "special_tokens_map.json", "tokenizer.json",
-    "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json",
+    "1_LogitScore/config.json",
+    "1_CausalScoreHead/config.json",
+    "README.md",
+    "added_tokens.json",
+    "additional_chat_templates/reranker.jinja",
+    "chat_template.jinja",
+    "config.json",
+    "config_sentence_transformers.json",
+    "generation_config.json",
+    "merges.txt",
+    "modules.json",
+    "preprocessor_config.json",
+    "sentence_bert_config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "video_preprocessor_config.json",
+    "vocab.json",
 )
 
 
@@ -72,14 +85,15 @@ def linear_weight_names(source: Path, source_names: set[str]) -> set[str]:
         raise ValueError("源模型必须是未量化的 Qwen3-VL 检查点。")
     with init_empty_weights():
         model = AutoModelForImageTextToText.from_config(config, trust_remote_code=False)
-    quantizer = Bnb4BitHfQuantizer(BitsAndBytesConfig(
-        load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True
-    ))
+    quantizer = Bnb4BitHfQuantizer(
+        BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True)
+    )
     skip = quantizer.get_modules_to_not_convert(
         model, quantizer.quantization_config.llm_int8_skip_modules, model._keep_in_fp32_modules
     )
     expected = {
-        name + ".weight" for name, module in model.named_modules()
+        name + ".weight"
+        for name, module in model.named_modules()
         if type(module) is torch.nn.Linear and should_convert_module(name, skip)
     }
     missing = expected - source_names
@@ -115,9 +129,10 @@ def quantize(source: Path, output: Path, device: str, shard_bytes: int) -> dict:
         with safe_open(source / filename, framework="pt", device="cpu") as handle:
             names_by_file[filename] = list(handle.keys())
     all_names = {name for names in names_by_file.values() for name in names}
-    if source_map and (all_names != set(source_map) or any(
-        source_map[name] != filename for filename, names in names_by_file.items() for name in names
-    )):
+    if source_map and (
+        all_names != set(source_map)
+        or any(source_map[name] != filename for filename, names in names_by_file.items() for name in names)
+    ):
         raise ValueError("源权重文件与索引不一致。")
     quant_names = linear_weight_names(source, all_names)
     print(f"准备量化 {len(quant_names)} 个线性层；其余张量保持原精度。", flush=True)
@@ -134,7 +149,9 @@ def quantize(source: Path, output: Path, device: str, shard_bytes: int) -> dict:
     config_path = output / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["quantization_config"] = BitsAndBytesConfig(
-        load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
         bnb_4bit_compute_dtype=torch.float16,
     ).to_dict()
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -160,7 +177,11 @@ def quantize(source: Path, output: Path, device: str, shard_bytes: int) -> dict:
         for key in pending:
             weight_map[key] = name
         stat = path.stat()
-        output_hashes[name] = {"size": stat.st_size, "sha256": digest_file(path), "mtime_ns": stat.st_mtime_ns}
+        output_hashes[name] = {
+            "size": stat.st_size,
+            "sha256": digest_file(path),
+            "mtime_ns": stat.st_mtime_ns,
+        }
         pending = {}
         pending_bytes = 0
 
@@ -174,7 +195,9 @@ def quantize(source: Path, output: Path, device: str, shard_bytes: int) -> dict:
                     packed, state = bnb.functional.quantize_4bit(
                         original_gpu, quant_type="nf4", compress_statistics=True
                     )
-                    category = "visual" if ".visual." in name else "text" if ".language_model." in name else None
+                    category = (
+                        "visual" if ".visual." in name else "text" if ".language_model." in name else None
+                    )
                     if category and category not in sample_errors:
                         restored = bnb.functional.dequantize_4bit(packed, state).float()
                         reference = original_gpu.float()
@@ -204,14 +227,20 @@ def quantize(source: Path, output: Path, device: str, shard_bytes: int) -> dict:
         flush()
     if completed != len(quant_names):
         raise ValueError("源模型中有线性层未被量化。")
-    index = {"metadata": {"total_size": sum(item["size"] for item in output_hashes.values())},
-             "weight_map": weight_map}
+    index = {
+        "metadata": {"total_size": sum(item["size"] for item in output_hashes.values())},
+        "weight_map": weight_map,
+    }
     (output / "model.safetensors.index.json").write_text(
         json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     report = {
-        "source": str(source), "source_sha256": source_hashes, "quantization": "bitsandbytes-nf4-double",
-        "quantized_linear_layers": completed, "source_bytes": total_source, "weights": output_hashes,
+        "source": str(source),
+        "source_sha256": source_hashes,
+        "quantization": "bitsandbytes-nf4-double",
+        "quantized_linear_layers": completed,
+        "source_bytes": total_source,
+        "weights": output_hashes,
         "sample_relative_rmse": sample_errors,
         "limitations": "抽样重建检查不代表模型排序质量；运行前应进行真实图文推理和效果评估。",
     }
@@ -230,8 +259,16 @@ def main() -> None:
     parser.add_argument("--shard-mib", type=int, default=256)
     args = parser.parse_args()
     report = quantize(args.source, args.output, args.device, args.shard_mib * 1024**2)
-    print(json.dumps({"output": str(args.output), "layers": report["quantized_linear_layers"],
-                      "bytes": sum(item["size"] for item in report["weights"].values())}), flush=True)
+    print(
+        json.dumps(
+            {
+                "output": str(args.output),
+                "layers": report["quantized_linear_layers"],
+                "bytes": sum(item["size"] for item in report["weights"].values()),
+            }
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

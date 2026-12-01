@@ -88,7 +88,9 @@ def setup(client, output, sample):
     setup_path = output / "workbench-setup.json"
     if setup_path.exists():
         raise FileExistsError("Setup already exists; use the recorded project and do not overwrite it")
-    project = require_ok(client.post("/api/projects", json={"title": "Open RAGBench 隔离评测", "question": "科研文献检索"}))
+    project = require_ok(
+        client.post("/api/projects", json={"title": "Open RAGBench 隔离评测", "question": "科研文献检索"})
+    )
     docs = {}
     start = time.perf_counter()
     for i, row in enumerate(sample["documents"], 1):
@@ -96,13 +98,23 @@ def setup(client, output, sample):
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != row["sha256"]:
             raise ValueError("PDF hash does not match the frozen sample")
-        result = require_ok(client.post(f"/api/projects/{project['id']}/documents/upload",
-            files={"file": (path.name, raw, "application/pdf")}))
+        result = require_ok(
+            client.post(
+                f"/api/projects/{project['id']}/documents/upload",
+                files={"file": (path.name, raw, "application/pdf")},
+            )
+        )
         docs[row["document_id"]] = result["id"]
         print(f"upload {i}/{len(sample['documents'])} {row['document_id']}", flush=True)
-    write_new(setup_path, {"project_id": project["id"], "document_ids": docs,
-        "sample_sha256": hashlib.sha256((output / "sample.json").read_bytes()).hexdigest(),
-        "upload_seconds": time.perf_counter() - start})
+    write_new(
+        setup_path,
+        {
+            "project_id": project["id"],
+            "document_ids": docs,
+            "sample_sha256": hashlib.sha256((output / "sample.json").read_bytes()).hexdigest(),
+            "upload_seconds": time.perf_counter() - start,
+        },
+    )
 
 
 def load_setup(output):
@@ -120,11 +132,19 @@ def index(client, output, sample, prepared):
         if dest.exists():
             continue
         start = time.perf_counter()
-        response = client.post(f"/api/projects/{pid}/multimodal/colsmol/index/{prepared['document_ids'][row['document_id']]}")
-        record = {"status_code": response.status_code, "seconds": time.perf_counter() - start,
-                  "body": response.json()}
+        response = client.post(
+            f"/api/projects/{pid}/multimodal/colsmol/index/{prepared['document_ids'][row['document_id']]}"
+        )
+        record = {
+            "status_code": response.status_code,
+            "seconds": time.perf_counter() - start,
+            "body": response.json(),
+        }
         write_new(dest, record)
-        print(f"index {i}/{len(sample['documents'])} {row['document_id']} HTTP {response.status_code} {record['seconds']:.1f}s", flush=True)
+        print(
+            f"index {i}/{len(sample['documents'])} {row['document_id']} HTTP {response.status_code} {record['seconds']:.1f}s",
+            flush=True,
+        )
         if not response.is_success:
             raise RuntimeError("Visual indexing failed; preserving all outputs for diagnosis")
 
@@ -139,13 +159,26 @@ def unified(client, output, sample, prepared, workers=1):
             return
         start = time.perf_counter()
         try:
-            response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": query["query"], "limit": 20})
-            result = {"status_code": response.status_code, "seconds": time.perf_counter() - start, "body": response.json()}
+            response = client.post(
+                f"/api/projects/{pid}/retrieve/unified", json={"query": query["query"], "limit": 20}
+            )
+            result = {
+                "status_code": response.status_code,
+                "seconds": time.perf_counter() - start,
+                "body": response.json(),
+            }
         except Exception as exc:
-            result = {"status_code": None, "seconds": time.perf_counter() - start, "error_type": type(exc).__name__}
+            result = {
+                "status_code": None,
+                "seconds": time.perf_counter() - start,
+                "error_type": type(exc).__name__,
+            }
         write_new(dest, result)
         trace = result.get("body", {}).get("trace", {})
-        print(f"unified {i}/{len(sample['queries'])} {query['query_id']} HTTP {result['status_code']} {result['seconds']:.1f}s BGE={trace.get('text_rerank',{}).get('status')} Qwen={trace.get('multimodal_rerank',{}).get('status')}", flush=True)
+        print(
+            f"unified {i}/{len(sample['queries'])} {query['query_id']} HTTP {result['status_code']} {result['seconds']:.1f}s BGE={trace.get('text_rerank', {}).get('status')} Qwen={trace.get('multimodal_rerank', {}).get('status')}",
+            flush=True,
+        )
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         list(executor.map(one, enumerate(sample["queries"], 1)))
@@ -184,7 +217,9 @@ def chat(client, app, model, output, sample, prepared):
         claim = claims / (qid + ".lock")
         try:
             with claim.open("x", encoding="utf-8") as stream:
-                stream.write("active; remove this experiment-owned lock only after confirming its worker has stopped")
+                stream.write(
+                    "active; remove this experiment-owned lock only after confirming its worker has stopped"
+                )
         except FileExistsError:
             print(f"chat {qid} already claimed; skipped", flush=True)
             continue
@@ -195,13 +230,30 @@ def chat(client, app, model, output, sample, prepared):
             start = time.perf_counter()
             try:
                 response = client.post(f"/api/projects/{pid}/chat", json={"message": query["query"]})
-                result = {"status_code": response.status_code, "seconds": time.perf_counter() - start, "body": response.json()}
+                result = {
+                    "status_code": response.status_code,
+                    "seconds": time.perf_counter() - start,
+                    "body": response.json(),
+                }
             except Exception as exc:
-                result = {"status_code": None, "seconds": time.perf_counter() - start, "error_type": type(exc).__name__}
-            result.update({"cloned_project_id": pid, "document_ids": doc_ids, "capture": model.records.pop(query["query"], {})})
+                result = {
+                    "status_code": None,
+                    "seconds": time.perf_counter() - start,
+                    "error_type": type(exc).__name__,
+                }
+            result.update(
+                {
+                    "cloned_project_id": pid,
+                    "document_ids": doc_ids,
+                    "capture": model.records.pop(query["query"], {}),
+                }
+            )
             write_new(dest, result)
             status = result.get("body", {}).get("verification", {}).get("status")
-            print(f"chat {i}/{len(sample['queries'])} {qid} HTTP {result['status_code']} {result['seconds']:.1f}s review={status}", flush=True)
+            print(
+                f"chat {i}/{len(sample['queries'])} {qid} HTTP {result['status_code']} {result['seconds']:.1f}s review={status}",
+                flush=True,
+            )
         finally:
             claim.unlink()
 
@@ -210,7 +262,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--phase", choices=["setup", "index", "unified", "chat"], required=True)
-    parser.add_argument("--from-index", type=int, default=0, help="zero-based first query (for separately run chat shards)")
+    parser.add_argument(
+        "--from-index", type=int, default=0, help="zero-based first query (for separately run chat shards)"
+    )
     parser.add_argument("--to-index", type=int, help="exclusive last query (for separately run chat shards)")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
@@ -233,7 +287,7 @@ def main():
             else:
                 if args.from_index < 0 or (args.to_index is not None and args.to_index < args.from_index):
                     raise ValueError("Invalid query interval")
-                subset = {**sample, "queries": sample["queries"][args.from_index:args.to_index]}
+                subset = {**sample, "queries": sample["queries"][args.from_index : args.to_index]}
                 chat(client, app, model, output, subset, prepared)
 
 

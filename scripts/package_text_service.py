@@ -29,7 +29,9 @@ def main():
             if not source.is_file() or source.is_symlink():
                 raise ValueError(f"源码缺失或是软链接：{relative}")
             archive.add(source, arcname=relative, recursive=False)
-    print(f"files={len(FILES)} bytes={args.output.stat().st_size} sha256={hashlib.sha256(args.output.read_bytes()).hexdigest()}")
+    print(
+        f"files={len(FILES)} bytes={args.output.stat().st_size} sha256={hashlib.sha256(args.output.read_bytes()).hexdigest()}"
+    )
 
 
 if __name__ == "__main__":

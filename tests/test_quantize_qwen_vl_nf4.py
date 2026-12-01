@@ -28,10 +28,15 @@ def test_quantized_verification_requires_matching_bytes_before_refresh(tmp_path,
         json.dumps({"weight_map": {"layer.weight": name}}), encoding="utf-8"
     )
     marker = tmp_path / ".research-agent-quantized.json"
-    marker.write_text(json.dumps({
-        "quantization": "bitsandbytes-nf4-double",
-        "weights": {name: {"size": 4, "sha256": hashlib.sha256(b"good").hexdigest(), "mtime_ns": 0}},
-    }), encoding="utf-8")
+    marker.write_text(
+        json.dumps(
+            {
+                "quantization": "bitsandbytes-nf4-double",
+                "weights": {name: {"size": 4, "sha256": hashlib.sha256(b"good").hexdigest(), "mtime_ns": 0}},
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr("scripts.verify_qwen_vl_nf4._validate_checkpoint", lambda _: None)
     with pytest.raises(ValueError, match="时间戳"):
         verify(tmp_path)

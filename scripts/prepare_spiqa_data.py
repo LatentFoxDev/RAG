@@ -17,12 +17,20 @@ REPO = "google/spiqa"
 REVISION = "1774b71511f029b82089a069d75328f25fbf0705"
 CHUNK = 8 * 1024 * 1024
 FILES = {
-    "train_val/SPIQA_train.json": (208891821, "sha256", "881a4643ec23c0eefd11daa640555c19244b8d25f1a6c7409f74c94c2d37cb3a"),
+    "train_val/SPIQA_train.json": (
+        208891821,
+        "sha256",
+        "881a4643ec23c0eefd11daa640555c19244b8d25f1a6c7409f74c94c2d37cb3a",
+    ),
     "train_val/SPIQA_val.json": (1676430, "git-sha1", "a238142f94ec3ce073eb00f6b9e9440ad56b0aa6"),
     "test-A/SPIQA_testA.json": (777983, "git-sha1", "085ba9d10d2c732f55173bbb6168b320c143ca16"),
     "test-B/SPIQA_testB.json": (3960153, "git-sha1", "3a52c453ccfa215a1a56972a55b545b292a34fdd"),
     "test-C/SPIQA_testC.json": (9293881, "git-sha1", "0ca19f048830e626ea94857ddc55eb9e9f0767ea"),
-    "test-A/SPIQA_testA_Images.zip": (121333451, "sha256", "3000a3a125c59adc61398cf3b86e966eee4528c331902fadc1cb700c1e4fc263"),
+    "test-A/SPIQA_testA_Images.zip": (
+        121333451,
+        "sha256",
+        "3000a3a125c59adc61398cf3b86e966eee4528c331902fadc1cb700c1e4fc263",
+    ),
 }
 
 
@@ -60,10 +68,14 @@ def download(root: Path, name: str, spec: tuple) -> None:
             raise RuntimeError(f"断点文件超出预期大小：{name}")
         end = min(start + CHUNK, size) - 1
         try:
-            with session.get(url, headers={"Range": f"bytes={start}-{end}"}, stream=True, timeout=(30, 120)) as response:
+            with session.get(
+                url, headers={"Range": f"bytes={start}-{end}"}, stream=True, timeout=(30, 120)
+            ) as response:
                 expected_range = f"bytes {start}-{end}/{size}"
                 full_small = start == 0 and end == size - 1 and response.status_code == 200
-                if not full_small and (response.status_code != 206 or response.headers.get("Content-Range") != expected_range):
+                if not full_small and (
+                    response.status_code != 206 or response.headers.get("Content-Range") != expected_range
+                ):
                     raise RuntimeError(f"服务端未返回正确的分段：{name}")
                 with part.open("ab") as out:
                     for block in response.iter_content(256 * 1024):
@@ -97,7 +109,9 @@ def main():
         raise SystemExit("数据集版本不一致，不会覆盖。")
     if not marker.exists():
         marker.write_text(json.dumps(identity, indent=2), encoding="utf-8")
-    selected = [(name, spec) for name, spec in FILES.items() if not (args.metadata_only and name.endswith(".zip"))]
+    selected = [
+        (name, spec) for name, spec in FILES.items() if not (args.metadata_only and name.endswith(".zip"))
+    ]
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda item: download(root, *item), selected))
     print("选定的 SPIQA 文件均已验证。", flush=True)

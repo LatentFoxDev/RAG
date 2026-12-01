@@ -57,17 +57,26 @@ def candidates(metadata: dict, excluded: set[str]) -> tuple[list, list]:
         answer = metadata["answers"][qid]
         source = item.get("source")
         if (
-            not ID_PATTERN.fullmatch(doc) or doc not in metadata["pdf_urls"] or base_id(doc) in excluded
-            or not isinstance(item.get("query"), str) or not item["query"].strip()
-            or not isinstance(answer, str) or not answer.strip()
+            not ID_PATTERN.fullmatch(doc)
+            or doc not in metadata["pdf_urls"]
+            or base_id(doc) in excluded
+            or not isinstance(item.get("query"), str)
+            or not item["query"].strip()
+            or not isinstance(answer, str)
+            or not answer.strip()
             or source not in {"text", "text-image", "text-table", "text-table-image"}
         ):
             continue
         grouped[doc]["text" if source == "text" else "visual"].append(qid)
     targets = order((doc for doc, groups in grouped.items() if groups["text"] and groups["visual"]), "target")
     distractors = order(
-        (doc for doc in metadata["pdf_urls"] if ID_PATTERN.fullmatch(doc)
-         and base_id(doc) not in positive_bases and base_id(doc) not in excluded),
+        (
+            doc
+            for doc in metadata["pdf_urls"]
+            if ID_PATTERN.fullmatch(doc)
+            and base_id(doc) not in positive_bases
+            and base_id(doc) not in excluded
+        ),
         "distractor",
     )
     return targets, distractors
@@ -100,27 +109,39 @@ def prepare(metadata_dir: Path, output: Path, excluded: set[str], reuse_dir: Pat
     manifest, metadata = load_metadata(metadata_dir)
     target_order, distractor_order = candidates(metadata, excluded)
     plan = {
-        "seed": SEED, "target_papers": TARGET_PAPERS, "distractor_papers": DISTRACTOR_PAPERS,
-        "max_pdf_bytes": MAX_PDF_BYTES, "max_pages": MAX_PAGES,
-        "metadata_revision": manifest["revision"], "metadata_sha256": digest((metadata_dir / "manifest.json").read_bytes()),
+        "seed": SEED,
+        "target_papers": TARGET_PAPERS,
+        "distractor_papers": DISTRACTOR_PAPERS,
+        "max_pdf_bytes": MAX_PDF_BYTES,
+        "max_pages": MAX_PAGES,
+        "metadata_revision": manifest["revision"],
+        "metadata_sha256": digest((metadata_dir / "manifest.json").read_bytes()),
         "excluded_prior_paper_ids": sorted(excluded),
         "selection": "fixed hash order; choose first accessible PDFs within size and page limits; one text and one non-text-source question per target paper",
         "pre_evaluation_amendment": "10 MiB replaces initial 20 MB bound to match the workbench upload limit; changed before any retrieval or model scoring.",
-        "target_candidates": target_order, "distractor_candidates": distractor_order,
-        "limits": ["Questions and references are automatically generated; relevance labels are incomplete.",
-                   "Stratified sample, not representative of the dataset distribution.",
-                   "No page-level relevance labels; source modality does not prove image necessity.",
-                   "Pretraining and other historical overlap cannot be ruled out."],
+        "target_candidates": target_order,
+        "distractor_candidates": distractor_order,
+        "limits": [
+            "Questions and references are automatically generated; relevance labels are incomplete.",
+            "Stratified sample, not representative of the dataset distribution.",
+            "No page-level relevance labels; source modality does not prove image necessity.",
+            "Pretraining and other historical overlap cannot be ruled out.",
+        ],
     }
     output.mkdir(parents=True, exist_ok=False)
     (output / "pdfs").mkdir()
-    (output / "selection-plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output / "selection-plan.json").write_text(
+        json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     attempts, accepted, seen = [], [], set()
     reuse = {}
     if reuse_dir is not None:
         old = json.loads((reuse_dir / "sample.json").read_text(encoding="utf-8"))
         reuse = {item["document_id"]: item for item in old["documents"]}
-    for role, ordered, target in (("target", target_order, TARGET_PAPERS), ("distractor", distractor_order, DISTRACTOR_PAPERS)):
+    for role, ordered, target in (
+        ("target", target_order, TARGET_PAPERS),
+        ("distractor", distractor_order, DISTRACTOR_PAPERS),
+    ):
         count = 0
         for doc in ordered:
             if base_id(doc) in seen:
@@ -137,15 +158,30 @@ def prepare(metadata_dir: Path, output: Path, excluded: set[str], reuse_dir: Pat
                 path = output / "pdfs" / f"{doc}.pdf"
                 with path.open("xb") as stream:
                     stream.write(raw)
-                accepted.append({"document_id": doc, "role": role, "url": url, "pages": pages,
-                                 "bytes": len(raw), "sha256": digest(raw), "relative_path": f"pdfs/{doc}.pdf"})
+                accepted.append(
+                    {
+                        "document_id": doc,
+                        "role": role,
+                        "url": url,
+                        "pages": pages,
+                        "bytes": len(raw),
+                        "sha256": digest(raw),
+                        "relative_path": f"pdfs/{doc}.pdf",
+                    }
+                )
                 seen.add(base_id(doc))
                 attempts.append({"document_id": doc, "role": role, "status": "accepted"})
                 count += 1
                 print(f"{role}: accepted {count}/{target}, pages={pages}, id={doc}", flush=True)
             except (ValueError, OSError, urllib.error.URLError, RuntimeError) as exc:
-                attempts.append({"document_id": doc, "role": role, "status": "unavailable_or_outside_bounds",
-                                 "error_type": type(exc).__name__})
+                attempts.append(
+                    {
+                        "document_id": doc,
+                        "role": role,
+                        "status": "unavailable_or_outside_bounds",
+                        "error_type": type(exc).__name__,
+                    }
+                )
                 print(f"{role}: skipped {doc}: {type(exc).__name__}", flush=True)
             with (output / "attempts.jsonl").open("a", encoding="utf-8", newline="\n") as stream:
                 stream.write(json.dumps(attempts[-1], ensure_ascii=False) + "\n")
@@ -158,16 +194,34 @@ def prepare(metadata_dir: Path, output: Path, excluded: set[str], reuse_dir: Pat
     for doc in (item["document_id"] for item in accepted if item["role"] == "target"):
         doc_q = [qid for qid, value in metadata["qrels"].items() if value["doc_id"] == doc]
         text_ids = [qid for qid in doc_q if metadata["queries"][qid].get("source") == "text"]
-        visual_ids = [qid for qid in doc_q if metadata["queries"][qid].get("source") in {"text-image", "text-table", "text-table-image"}]
+        visual_ids = [
+            qid
+            for qid in doc_q
+            if metadata["queries"][qid].get("source") in {"text-image", "text-table", "text-table-image"}
+        ]
         for group, ids in (("text", text_ids), ("visual_source", visual_ids)):
             qid = order(ids, f"query:{doc}:{group}")[0]
             item = metadata["queries"][qid]
-            queries.append({"query_id": qid, "document_id": doc, "group": group, "source": item["source"],
-                            "type": item["type"], "query": item["query"], "reference_answer": metadata["answers"][qid],
-                            "section_id": metadata["qrels"][qid]["section_id"]})
-    sample = {"selection_plan_sha256": digest((output / "selection-plan.json").read_bytes()),
-              "documents": accepted, "queries": queries, "query_count": len(queries),
-              "target_papers": TARGET_PAPERS, "distractor_papers": DISTRACTOR_PAPERS}
+            queries.append(
+                {
+                    "query_id": qid,
+                    "document_id": doc,
+                    "group": group,
+                    "source": item["source"],
+                    "type": item["type"],
+                    "query": item["query"],
+                    "reference_answer": metadata["answers"][qid],
+                    "section_id": metadata["qrels"][qid]["section_id"],
+                }
+            )
+    sample = {
+        "selection_plan_sha256": digest((output / "selection-plan.json").read_bytes()),
+        "documents": accepted,
+        "queries": queries,
+        "query_count": len(queries),
+        "target_papers": TARGET_PAPERS,
+        "distractor_papers": DISTRACTOR_PAPERS,
+    }
     with (output / "sample.json").open("x", encoding="utf-8") as stream:
         json.dump(sample, stream, ensure_ascii=False, indent=2)
     return sample

@@ -47,7 +47,9 @@ def main():
         "text_query_scores": text_scores,
         "image_query_scores": image_scores,
         "elapsed_seconds": round(perf_counter() - started, 2),
-        "peak_cuda_bytes": torch.cuda.max_memory_allocated(args.device) if args.device.startswith("cuda") else None,
+        "peak_cuda_bytes": torch.cuda.max_memory_allocated(args.device)
+        if args.device.startswith("cuda")
+        else None,
     }
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:

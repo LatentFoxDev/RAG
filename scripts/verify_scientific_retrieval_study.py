@@ -43,8 +43,11 @@ def metrics(ranking, gold):
     ideal = sorted(gold.values(), reverse=True)
     dcg5 = sum((2 ** gold.get(pid, 0) - 1) / math.log2(i + 2) for i, pid in enumerate(ranking[:5]))
     idcg5 = sum((2**value - 1) / math.log2(i + 2) for i, value in enumerate(ideal[:5]))
-    return {"ndcg@5": dcg5 / idcg5, "hit@5": float(any(x in gold for x in ranking[:5])),
-            "recall@20": len(set(ranking[:20]) & set(gold)) / len(gold)}
+    return {
+        "ndcg@5": dcg5 / idcg5,
+        "hit@5": float(any(x in gold for x in ranking[:5])),
+        "recall@20": len(set(ranking[:20]) & set(gold)) / len(gold),
+    }
 
 
 def main():
@@ -62,8 +65,11 @@ def main():
             raise ValueError(f"Source hash mismatch: {name}")
     if digest(wp / "image-sha256.json") != wproto["image_manifest_sha256"]:
         raise ValueError("Image manifest mismatch")
-    if digest(PLANS) != next(value for key, value in fproto["input_sha256"].items()
-                             if key.endswith("candidate-replay-fixed-v1.jsonl")):
+    if digest(PLANS) != next(
+        value
+        for key, value in fproto["input_sha256"].items()
+        if key.endswith("candidate-replay-fixed-v1.jsonl")
+    ):
         raise ValueError("Candidate-plan hash mismatch")
     windows = read_rows(wp / "scores-0.jsonl") | read_rows(wp / "scores-1.jsonl")
     fusion = read_rows(fp / "scores-0.jsonl") | read_rows(fp / "scores-1.jsonl")
@@ -95,7 +101,10 @@ def main():
             selected = plan[policy]
             for item in selected:
                 content = document_content(item, pages[item["id"]])
-                if hashlib.sha256(content.encode()).hexdigest() != score_details[item["id"]]["input_text_sha256"]:
+                if (
+                    hashlib.sha256(content.encode()).hexdigest()
+                    != score_details[item["id"]]["input_text_sha256"]
+                ):
                     raise ValueError("Candidate input text changed")
             actual = sorted_by_qwen(selected, [score_details[item["id"]]["score"] for item in selected])
             if actual != f["rankings"][policy]:
@@ -113,11 +122,21 @@ def main():
         local = read(ROOT / f"artifacts/peerqa-evidence-audit-20261105/local-verify-{scope}.json")
         if actual != local:
             raise ValueError("PeerQA local/server comparison differs")
-    print(json.dumps({"verified_questions": len(queries), "window_arms": 2, "fusion_arms": 4,
-                      "peerqa_scopes": 2, "candidate_and_score_hashes": "verified",
-                      "questions_with_equal_Qwen_scores_in_top20": duplicate_score_questions,
-                      "note": "Recalculation does not retrain models, verify remote images, or establish generalization."},
-                     ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            {
+                "verified_questions": len(queries),
+                "window_arms": 2,
+                "fusion_arms": 4,
+                "peerqa_scopes": 2,
+                "candidate_and_score_hashes": "verified",
+                "questions_with_equal_Qwen_scores_in_top20": duplicate_score_questions,
+                "note": "Recalculation does not retrain models, verify remote images, or establish generalization.",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

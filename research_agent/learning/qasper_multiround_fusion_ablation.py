@@ -69,7 +69,9 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path):
         "interpretation": "post-hoc exploration of previously observed validation data; not an independent test",
         "candidate_oracle": "known labels used only after scoring to measure best possible set; not a real method",
     }
-    (output / "protocol.json").write_text(json.dumps(identity, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output / "protocol.json").write_text(
+        json.dumps(identity, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     print("正在重建固定候选和逐轮排名。", flush=True)
     encoder = load_model(model_dir, 4)
     papers = json.loads(raw)
@@ -113,7 +115,9 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path):
             "sum_all_rounds": sum_all_rounds(rounds, 8),
             "reserve_4_4": reserve_first_and_followup(rounds, 8),
         }
-        evaluated = {name: score_selection(items, by_id, references, paragraphs) for name, items in variants.items()}
+        evaluated = {
+            name: score_selection(items, by_id, references, paragraphs) for name, items in variants.items()
+        }
         oracle = candidate_oracle(references, raw_rankings[0], paragraphs, 8, 10**9, len)
         values.append(
             {
@@ -126,15 +130,20 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path):
         )
         print(f"完成固定查询消融 {index}/{len(rows)}。", flush=True)
     (output / "per-question.jsonl").write_text(
-        "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in values), encoding="utf-8"
+        "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in values),
+        encoding="utf-8",
     )
     summary = {"questions": len(values), "questions_with_followup": sum(row["rounds"] > 1 for row in values)}
     for name in ("baseline", "best_followup", "sum_all_rounds", "reserve_4_4"):
         summary[name] = {
             "complete": sum(row["variants"][name]["complete_annotated_set"] for row in values),
-            "mean_fraction": statistics.mean(row["variants"][name]["best_reference_fraction"] for row in values),
+            "mean_fraction": statistics.mean(
+                row["variants"][name]["best_reference_fraction"] for row in values
+            ),
         }
-    summary["known_label_oracle_at_8"] = sum(row["known_label_oracle"]["possible_with_top_k"] for row in values)
+    summary["known_label_oracle_at_8"] = sum(
+        row["known_label_oracle"]["possible_with_top_k"] for row in values
+    )
     (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False), flush=True)
 

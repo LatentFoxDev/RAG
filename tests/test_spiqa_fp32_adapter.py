@@ -16,8 +16,14 @@ from research_agent.learning import spiqa_fp32_adapter as loader  # noqa: E402
 
 @pytest.fixture
 def tiny_adapter(tmp_path, monkeypatch):
-    config = Qwen2Config(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
-                         num_attention_heads=2, num_key_value_heads=1)
+    config = Qwen2Config(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+    )
     first = Qwen2ForCausalLM(config).to(dtype=torch.bfloat16)
     first.add_adapter(LoraConfig(r=2, lora_alpha=4, target_modules=["q_proj", "v_proj"]))
     torch.manual_seed(42)
@@ -50,7 +56,9 @@ def tiny_adapter(tmp_path, monkeypatch):
 
 def test_fp32_adapter_restored_without_bf16_rounding(tiny_adapter):
     restored = loader.load_fp32_adapter(tiny_adapter, "cpu", quantized=False, adapter=tiny_adapter)
-    assert all(parameter.dtype == torch.float32 for name, parameter in restored.named_parameters() if "lora_" in name)
+    assert all(
+        parameter.dtype == torch.float32 for name, parameter in restored.named_parameters() if "lora_" in name
+    )
 
 
 def test_rejects_non_fp32_adapter(tiny_adapter):
@@ -58,7 +66,9 @@ def test_rejects_non_fp32_adapter(tiny_adapter):
     tensors = load_file(str(path), device="cpu")
     non_fp32 = tiny_adapter / "non-fp32"
     non_fp32.mkdir()
-    save_file({name: value.to(torch.bfloat16) for name, value in tensors.items()},
-              str(non_fp32 / "adapter_model.safetensors"))
+    save_file(
+        {name: value.to(torch.bfloat16) for name, value in tensors.items()},
+        str(non_fp32 / "adapter_model.safetensors"),
+    )
     with pytest.raises(ValueError, match="不是 FP32"):
         loader.load_fp32_adapter(tiny_adapter, "cpu", quantized=False, adapter=non_fp32)

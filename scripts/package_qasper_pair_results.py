@@ -66,7 +66,9 @@ def package() -> dict:
             raise ValueError(f"拒绝包含软链接或目录外的文件：{path}")
         if path.suffix in {".safetensors", ".bin", ".pt", ".pth"}:
             raise ValueError(f"结果包不包含模型权重：{path}")
-        manifest.append({"path": path.relative_to(ROOT).as_posix(), "bytes": path.stat().st_size, "sha256": digest(path)})
+        manifest.append(
+            {"path": path.relative_to(ROOT).as_posix(), "bytes": path.stat().st_size, "sha256": digest(path)}
+        )
     payload = json.dumps({"files": manifest}, ensure_ascii=False, indent=2).encode("utf-8")
     with tarfile.open(OUTPUT, mode="x:gz") as archive:
         for path in files:
@@ -74,7 +76,12 @@ def package() -> dict:
         record = tarfile.TarInfo("MANIFEST.json")
         record.size = len(payload)
         archive.addfile(record, io.BytesIO(payload))
-    return {"archive": str(OUTPUT), "files": len(files), "bytes": OUTPUT.stat().st_size, "sha256": digest(OUTPUT)}
+    return {
+        "archive": str(OUTPUT),
+        "files": len(files),
+        "bytes": OUTPUT.stat().st_size,
+        "sha256": digest(OUTPUT),
+    }
 
 
 if __name__ == "__main__":

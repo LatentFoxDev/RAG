@@ -64,15 +64,25 @@ def create_snapshot(store, project_id, question, results, trace, revision):
     with store.lock, store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         _assert_revision(conn, project_id, revision)
-        return Store.put_many_in_transaction(conn, project_id, [("retrieval_snapshot", {
-            "question": question,
-            "results": results,
-            "trace": trace,
-            "corpus_revision": revision,
-            "expires_at": (datetime.now(timezone.utc) + SNAPSHOT_TTL).isoformat(),
-            "lease": None,
-            "answer_result": None,
-        }, None)])[0]
+        return Store.put_many_in_transaction(
+            conn,
+            project_id,
+            [
+                (
+                    "retrieval_snapshot",
+                    {
+                        "question": question,
+                        "results": results,
+                        "trace": trace,
+                        "corpus_revision": revision,
+                        "expires_at": (datetime.now(timezone.utc) + SNAPSHOT_TTL).isoformat(),
+                        "lease": None,
+                        "answer_result": None,
+                    },
+                    None,
+                )
+            ],
+        )[0]
 
 
 def claim_answer(store, project_id, snapshot_id):
@@ -124,12 +134,34 @@ def commit_answer(store, project_id, snapshot_id, lease_id, result):
         snapshot["lease"] = None
         snapshot["answer_result"] = result
         snapshot["answered_at"] = now()
-        Store.put_many_in_transaction(conn, project_id, [
-            ("message", {"role": "user", "content": snapshot["question"], "citations": [],
-                         "snapshot_id": snapshot_id}, None),
-            ("message", {"role": "assistant", "content": result["answer"],
-                         "citations": result["citations"], "visual_references": result["visual_references"],
-                         "verification": result["verification"], "answer_trace": result["answer_trace"],
-                         "used_sources": result["used_sources"], "snapshot_id": snapshot_id}, None),
-            ("retrieval_snapshot", snapshot, snapshot_id),
-        ])
+        Store.put_many_in_transaction(
+            conn,
+            project_id,
+            [
+                (
+                    "message",
+                    {
+                        "role": "user",
+                        "content": snapshot["question"],
+                        "citations": [],
+                        "snapshot_id": snapshot_id,
+                    },
+                    None,
+                ),
+                (
+                    "message",
+                    {
+                        "role": "assistant",
+                        "content": result["answer"],
+                        "citations": result["citations"],
+                        "visual_references": result["visual_references"],
+                        "verification": result["verification"],
+                        "answer_trace": result["answer_trace"],
+                        "used_sources": result["used_sources"],
+                        "snapshot_id": snapshot_id,
+                    },
+                    None,
+                ),
+                ("retrieval_snapshot", snapshot, snapshot_id),
+            ],
+        )

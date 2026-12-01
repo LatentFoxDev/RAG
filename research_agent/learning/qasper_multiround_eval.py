@@ -73,7 +73,14 @@ def score_selection(results, chunks_by_id, references, paragraphs):
     }
 
 
-async def run(dataset: Path, output: Path, model_dir: Path, count: int, workers: int, exclude_protocol: Path | None = None):
+async def run(
+    dataset: Path,
+    output: Path,
+    model_dir: Path,
+    count: int,
+    workers: int,
+    exclude_protocol: Path | None = None,
+):
     if not 1 <= workers <= 3:
         raise ValueError("并发数量须为 1 至 3。")
     manifest = json.loads((dataset / "manifest.json").read_text(encoding="utf-8"))
@@ -124,7 +131,9 @@ async def run(dataset: Path, output: Path, model_dir: Path, count: int, workers:
         "label_policy": "references used only for preselection and after retrieval; no gold is passed to controller",
         "interpretation": "exploratory dev sample previously used in this project; not an untouched test or QA accuracy",
     }
-    (output / "protocol.json").write_text(json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output / "protocol.json").write_text(
+        json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     snapshot_dir = output / "source_snapshot"
     snapshot_dir.mkdir()
     for path in (
@@ -194,7 +203,9 @@ async def run(dataset: Path, output: Path, model_dir: Path, count: int, workers:
                 "baseline": baseline,
                 "multi_round": final,
                 "baseline_candidates": score_selection(first, source_chunks, references, paragraphs),
-                "union_candidates": score_selection(list(union.values()), source_chunks, references, paragraphs),
+                "union_candidates": score_selection(
+                    list(union.values()), source_chunks, references, paragraphs
+                ),
                 "trace": outcome["trace"],
                 "retrieval_ms": retrieval_ms,
                 "elapsed_seconds_with_initial_encoding": round(time.perf_counter() - started, 2),
@@ -213,8 +224,14 @@ async def run(dataset: Path, output: Path, model_dir: Path, count: int, workers:
     (output / "per-question.jsonl").write_text(
         "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in rows), encoding="utf-8"
     )
-    wins = sum(r["multi_round"]["complete_annotated_set"] and not r["baseline"]["complete_annotated_set"] for r in rows)
-    losses = sum(r["baseline"]["complete_annotated_set"] and not r["multi_round"]["complete_annotated_set"] for r in rows)
+    wins = sum(
+        r["multi_round"]["complete_annotated_set"] and not r["baseline"]["complete_annotated_set"]
+        for r in rows
+    )
+    losses = sum(
+        r["baseline"]["complete_annotated_set"] and not r["multi_round"]["complete_annotated_set"]
+        for r in rows
+    )
     summary = {
         "sample_count": len(rows),
         "baseline_complete": sum(row["baseline"]["complete_annotated_set"] for row in rows),
@@ -223,8 +240,12 @@ async def run(dataset: Path, output: Path, model_dir: Path, count: int, workers:
         "losses": losses,
         "ties": len(rows) - wins - losses,
         "baseline_mean_fraction": statistics.mean(row["baseline"]["best_reference_fraction"] for row in rows),
-        "multi_round_mean_fraction": statistics.mean(row["multi_round"]["best_reference_fraction"] for row in rows),
-        "baseline_candidates_complete": sum(row["baseline_candidates"]["complete_annotated_set"] for row in rows),
+        "multi_round_mean_fraction": statistics.mean(
+            row["multi_round"]["best_reference_fraction"] for row in rows
+        ),
+        "baseline_candidates_complete": sum(
+            row["baseline_candidates"]["complete_annotated_set"] for row in rows
+        ),
         "union_candidates_complete": sum(row["union_candidates"]["complete_annotated_set"] for row in rows),
         "followup_questions": sum(len(row["trace"]["rounds"]) > 1 for row in rows),
         "model_attempts": sum(row["trace"]["model_attempts"] for row in rows),
@@ -234,7 +255,9 @@ async def run(dataset: Path, output: Path, model_dir: Path, count: int, workers:
             reason: sum(row["trace"]["stop_reason"] == reason for row in rows)
             for reason in sorted({row["trace"]["stop_reason"] for row in rows})
         },
-        "elapsed_seconds_median": statistics.median(row["elapsed_seconds_with_initial_encoding"] for row in rows),
+        "elapsed_seconds_median": statistics.median(
+            row["elapsed_seconds_with_initial_encoding"] for row in rows
+        ),
     }
     (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False), flush=True)
@@ -249,7 +272,9 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--exclude-protocol", type=Path)
     args = parser.parse_args()
-    asyncio.run(run(args.dataset, args.output, args.model_dir, args.count, args.workers, args.exclude_protocol))
+    asyncio.run(
+        run(args.dataset, args.output, args.model_dir, args.count, args.workers, args.exclude_protocol)
+    )
 
 
 if __name__ == "__main__":

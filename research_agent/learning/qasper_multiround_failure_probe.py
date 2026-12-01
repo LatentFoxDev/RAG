@@ -20,7 +20,9 @@ async def run(dataset: Path, source: Path, output: Path):
         raise ValueError("数据集身份不一致。")
     input_bytes = (source / "per-question.jsonl").read_bytes()
     rows = [json.loads(line) for line in input_bytes.decode("utf-8").splitlines() if line.strip()]
-    selected = [r for r in rows if r["trace"]["stop_reason"] == "model_error" and len(r["trace"]["rounds"]) == 1]
+    selected = [
+        r for r in rows if r["trace"]["stop_reason"] == "model_error" and len(r["trace"]["rounds"]) == 1
+    ]
     if not selected:
         raise ValueError("没有适合诊断的首轮模型失败。")
     output.mkdir(parents=True, exist_ok=False)
@@ -32,7 +34,9 @@ async def run(dataset: Path, source: Path, output: Path):
         "scope": "post-hoc stochastic diagnostics; follow-up retrieval intentionally repeats the first ranking",
         "question_ids": [row["question_id"] for row in selected],
     }
-    (output / "protocol.json").write_text(json.dumps(identity, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output / "protocol.json").write_text(
+        json.dumps(identity, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     papers = json.loads(raw)
     model = ModelClient(Settings())
     output_rows = []

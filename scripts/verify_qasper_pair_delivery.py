@@ -106,7 +106,9 @@ def verify() -> dict:
                 evaluation = directory / f"eval-{name}"
                 metrics = read(evaluation / "summary.json")
                 rows_path = evaluation / "per-query.jsonl"
-                rows = [json.loads(line) for line in rows_path.read_text(encoding="utf-8").splitlines() if line]
+                rows = [
+                    json.loads(line) for line in rows_path.read_text(encoding="utf-8").splitlines() if line
+                ]
                 if (
                     sha256_file(rows_path) != metrics["per_query_sha256"]
                     or metrics["reference_sha256"] != protocol["candidate_sha256"]
@@ -124,7 +126,9 @@ def verify() -> dict:
                     raise ValueError(f"{folder}/{name} 的配对比较无法复现")
             for other in ("random_ranknet", "mixed_bce"):
                 comparison = compare_external(
-                    directory / "eval-random_bce", directory / f"eval-{other}", target / f"{folder}-pair-{other}"
+                    directory / "eval-random_bce",
+                    directory / f"eval-{other}",
+                    target / f"{folder}-pair-{other}",
                 )
                 if comparison != read(directory / f"compare-random_bce-{other}/comparison.json"):
                     raise ValueError(f"{folder}/{other} 的匹配组比较无法复现")

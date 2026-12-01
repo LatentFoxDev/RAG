@@ -24,8 +24,11 @@ def weighted_rrf(fused: list[dict], text_weight: float, visual_weight: float) ->
     rows = []
     for item in fused:
         ranks = item["ranks"]
-        score = sum(weight / (RRF_K + ranks[name]) for name, weight in
-                    (("text", text_weight), ("visual", visual_weight)) if name in ranks)
+        score = sum(
+            weight / (RRF_K + ranks[name])
+            for name, weight in (("text", text_weight), ("visual", visual_weight))
+            if name in ranks
+        )
         rows.append({**item, "original_rrf_score": item["score"], "score": score})
     return sorted(rows, key=lambda item: (-item["score"], item["id"]))
 
@@ -63,9 +66,15 @@ def mmr_rank(fused: list[dict], limit: int = 20, relevance_weight: float = 0.8) 
     order = []
     remaining = set(range(len(fused)))
     while remaining and len(order) < limit:
+
         def value(i):
-            diversity = max((len(words[i] & words[j]) / len(words[i] | words[j])
-                             if words[i] and words[j] else 0 for j in order), default=0.0)
+            diversity = max(
+                (
+                    len(words[i] & words[j]) / len(words[i] | words[j]) if words[i] and words[j] else 0
+                    for j in order
+                ),
+                default=0.0,
+            )
             return relevance_weight * rel[i] - (1 - relevance_weight) * diversity
 
         best = min(remaining, key=lambda i: (-value(i), i))
@@ -78,10 +87,13 @@ def build_variants(text: list[dict], pages: list[dict], visual: list[dict]) -> d
     fused = fuse_results(text, pages, visual, [], limit=200)
     if len({row["id"] for row in fused}) != len(fused):
         raise ValueError("融合候选重复")
-    return {"rrf20": fused[:20], "rrf40": fused[:40],
-            "weighted_visual_2_text_1_top20": weighted_rrf(fused, 1.0, 2.0)[:20],
-            "reserve_one_per_route_top20": reserve_one_per_single_route(fused),
-            "mmr_text_jaccard_08_top20": mmr_rank(fused)}
+    return {
+        "rrf20": fused[:20],
+        "rrf40": fused[:40],
+        "weighted_visual_2_text_1_top20": weighted_rrf(fused, 1.0, 2.0)[:20],
+        "reserve_one_per_route_top20": reserve_one_per_single_route(fused),
+        "mmr_text_jaccard_08_top20": mmr_rank(fused),
+    }
 
 
 def _sha(path: Path) -> str:
@@ -112,19 +124,30 @@ def run(input_dir: Path, output_dir: Path) -> None:
     if not texts or set(texts) != set(visuals):
         raise ValueError("两路问题集合为空或不一致")
     output_dir.mkdir(parents=True, exist_ok=False)
-    protocol = {"purpose": "candidate generation only; no labels or Qwen calls",
-                "input_sha256": {name: _sha(path) for name, path in inputs.items()},
-                "implementation_sha256": _sha(Path(__file__)),
-                "parameters": {"rrf_k": RRF_K, "weighted_text": 1, "weighted_visual": 2,
-                               "singleton_per_route": 1, "mmr_relevance_weight": 0.8,
-                               "mmr_similarity": "Jaccard on quote or first 1200 chars page text"},
-                "warning": "fixed illustrative hyperparameters; not validation-selected; no accuracy claims"}
-    (output_dir / "protocol.json").write_text(json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8")
+    protocol = {
+        "purpose": "candidate generation only; no labels or Qwen calls",
+        "input_sha256": {name: _sha(path) for name, path in inputs.items()},
+        "implementation_sha256": _sha(Path(__file__)),
+        "parameters": {
+            "rrf_k": RRF_K,
+            "weighted_text": 1,
+            "weighted_visual": 2,
+            "singleton_per_route": 1,
+            "mmr_relevance_weight": 0.8,
+            "mmr_similarity": "Jaccard on quote or first 1200 chars page text",
+        },
+        "warning": "fixed illustrative hyperparameters; not validation-selected; no accuracy claims",
+    }
+    (output_dir / "protocol.json").write_text(
+        json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     with (output_dir / "candidates.jsonl").open("x", encoding="utf-8") as stream:
         for qid in sorted(texts):
             variants = build_variants(texts[qid]["bge"], pages, visuals[qid]["raw"])
-            stream.write(json.dumps({"query_id": qid, "variants": variants}, ensure_ascii=False,
-                                    allow_nan=False) + "\n")
+            stream.write(
+                json.dumps({"query_id": qid, "variants": variants}, ensure_ascii=False, allow_nan=False)
+                + "\n"
+            )
     print(f"冻结 {len(texts)} 个问题，每项保留页面、片段、原始排名和可重排输入", flush=True)
 
 

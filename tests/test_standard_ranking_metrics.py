@@ -6,8 +6,12 @@ from research_agent.learning.standard_ranking_metrics import deduplicated_paragr
 
 
 def test_binary_rank_metrics_and_deduplication():
-    chunks = {"a1": {"paragraph_id": "a"}, "a2": {"paragraph_id": "a"},
-              "b1": {"paragraph_id": "b"}, "c1": {"paragraph_id": "c"}}
+    chunks = {
+        "a1": {"paragraph_id": "a"},
+        "a2": {"paragraph_id": "a"},
+        "b1": {"paragraph_id": "b"},
+        "c1": {"paragraph_id": "c"},
+    }
     ranked = deduplicated_paragraph_ranking(["a1", "a2", "b1", "c1"], chunks)
     assert ranked == ["a", "b", "c"]
     metrics = ranking_metrics(ranked, {"b", "c"}, ks=(1, 2, 3))

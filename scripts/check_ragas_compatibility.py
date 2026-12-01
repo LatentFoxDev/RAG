@@ -12,9 +12,12 @@ from ragas.metrics.collections import ContextPrecision, ContextRecall, Faithfuln
 
 async def main():
     load_dotenv()
-    client = AsyncOpenAI(api_key=os.environ["RESEARCH_MODEL_API_KEY"],
-                         base_url=os.environ.get("RESEARCH_MODEL_BASE_URL", "https://api.deepseek.com/v1"),
-                         timeout=120, max_retries=1)
+    client = AsyncOpenAI(
+        api_key=os.environ["RESEARCH_MODEL_API_KEY"],
+        base_url=os.environ.get("RESEARCH_MODEL_BASE_URL", "https://api.deepseek.com/v1"),
+        timeout=120,
+        max_retries=1,
+    )
     llm = llm_factory(os.environ["RESEARCH_MODEL_NAME"], client=client, max_tokens=6000)
     faith = Faithfulness(llm=llm)
     recall = ContextRecall(llm=llm)
@@ -25,21 +28,38 @@ async def main():
     ]
     for name, answer, contexts in cases:
         try:
-            result = await faith.ascore(user_input="What is the moon made of?", response=answer, retrieved_contexts=contexts)
+            result = await faith.ascore(
+                user_input="What is the moon made of?", response=answer, retrieved_contexts=contexts
+            )
             print(json.dumps({"metric": "faithfulness", "case": name, "value": result.value}), flush=True)
         except Exception as exc:
-            print(json.dumps({"metric": "faithfulness", "case": name, "error_type": type(exc).__name__}), flush=True)
+            print(
+                json.dumps({"metric": "faithfulness", "case": name, "error_type": type(exc).__name__}),
+                flush=True,
+            )
     for name, reference, contexts in cases:
         try:
-            result = await recall.ascore(user_input="What is the moon made of?", reference=reference, retrieved_contexts=contexts)
+            result = await recall.ascore(
+                user_input="What is the moon made of?", reference=reference, retrieved_contexts=contexts
+            )
             print(json.dumps({"metric": "context_recall", "case": name, "value": result.value}), flush=True)
         except Exception as exc:
-            print(json.dumps({"metric": "context_recall", "case": name, "error_type": type(exc).__name__}), flush=True)
+            print(
+                json.dumps({"metric": "context_recall", "case": name, "error_type": type(exc).__name__}),
+                flush=True,
+            )
         try:
-            result = await precision.ascore(user_input="What is the moon made of?", reference=reference, retrieved_contexts=contexts)
-            print(json.dumps({"metric": "context_precision", "case": name, "value": result.value}), flush=True)
+            result = await precision.ascore(
+                user_input="What is the moon made of?", reference=reference, retrieved_contexts=contexts
+            )
+            print(
+                json.dumps({"metric": "context_precision", "case": name, "value": result.value}), flush=True
+            )
         except Exception as exc:
-            print(json.dumps({"metric": "context_precision", "case": name, "error_type": type(exc).__name__}), flush=True)
+            print(
+                json.dumps({"metric": "context_precision", "case": name, "error_type": type(exc).__name__}),
+                flush=True,
+            )
     await client.close()
 
 

@@ -33,22 +33,34 @@ def _validate_checkpoint(model_path: str) -> tuple[Path, int]:
         modules = json.loads((path / "modules.json").read_text(encoding="utf-8"))
         sentence_config = json.loads((path / "config_sentence_transformers.json").read_text(encoding="utf-8"))
         transformer_config = json.loads((path / "sentence_bert_config.json").read_text(encoding="utf-8"))
-        if not isinstance(config, dict) or config.get("model_type") != "qwen3_vl" or not isinstance(modules, list):
+        if (
+            not isinstance(config, dict)
+            or config.get("model_type") != "qwen3_vl"
+            or not isinstance(modules, list)
+        ):
             raise ValueError("不是 Qwen3-VL 重排模型")
         if not isinstance(sentence_config, dict) or sentence_config.get("model_type") != "CrossEncoder":
             raise ValueError("不是 CrossEncoder 检查点")
-        if not isinstance(transformer_config, dict) or transformer_config.get("transformer_task") != "any-to-any":
+        if (
+            not isinstance(transformer_config, dict)
+            or transformer_config.get("transformer_task") != "any-to-any"
+        ):
             raise ValueError("缺少多模态输入配置")
         if not {"text", "image"}.issubset(transformer_config.get("modality_config", {})):
             raise ValueError("模型没有声明图文输入")
-        score_modules = [module for module in modules if isinstance(module, dict) and
-                         "LogitScore" in str(module.get("type", ""))]
+        score_modules = [
+            module
+            for module in modules
+            if isinstance(module, dict) and "LogitScore" in str(module.get("type", ""))
+        ]
         if len(score_modules) != 1:
             raise ValueError("缺少重排打分模块")
         score_path = score_modules[0].get("path")
-        if not isinstance(score_path, str) or Path(score_path).name != score_path or not (
-            path / score_path / "config.json"
-        ).is_file():
+        if (
+            not isinstance(score_path, str)
+            or Path(score_path).name != score_path
+            or not (path / score_path / "config.json").is_file()
+        ):
             raise ValueError("重排打分模块配置缺失")
         index = path / "model.safetensors.index.json"
         if index.is_file():
@@ -79,10 +91,14 @@ def _validate_checkpoint(model_path: str) -> tuple[Path, int]:
             if not isinstance(recorded, dict) or not isinstance(recorded.get("weights"), dict):
                 raise ValueError("量化模型校验记录无效。")
             weights = recorded["weights"]
-            if recorded.get("quantization") != "bitsandbytes-nf4-double" or set(weights) != names or any(
-                weights[name]["size"] != (path / name).stat().st_size
-                or weights[name]["mtime_ns"] != (path / name).stat().st_mtime_ns
-                for name in names
+            if (
+                recorded.get("quantization") != "bitsandbytes-nf4-double"
+                or set(weights) != names
+                or any(
+                    weights[name]["size"] != (path / name).stat().st_size
+                    or weights[name]["mtime_ns"] != (path / name).stat().st_mtime_ns
+                    for name in names
+                )
             ):
                 raise ValueError("量化模型文件缺失或发生变化，请重新校验。")
         return path, sum(sizes)
@@ -96,8 +112,13 @@ def _validate_adapter(adapter_path: str) -> Path:
         path = Path(adapter_path).resolve(strict=True)
         config_path = path / "adapter_config.json"
         weights = path / "adapter_model.safetensors"
-        if (not path.is_dir() or not config_path.is_file() or config_path.stat().st_size > 1_000_000
-                or not weights.is_file() or weights.stat().st_size <= 0):
+        if (
+            not path.is_dir()
+            or not config_path.is_file()
+            or config_path.stat().st_size > 1_000_000
+            or not weights.is_file()
+            or weights.stat().st_size <= 0
+        ):
             raise ValueError("适配器文件不完整")
         config = json.loads(config_path.read_text(encoding="utf-8"))
         if not isinstance(config, dict) or config.get("peft_type") != "LORA":
@@ -113,8 +134,13 @@ class QwenVLReranker:
     identity = "Qwen3-VL-Reranker"
 
     def __init__(
-        self, model_path: str, device: str = "cuda", batch_size: int = 1,
-        adapter_dir: str | None = None, *, quantization: str = "none",
+        self,
+        model_path: str,
+        device: str = "cuda",
+        batch_size: int = 1,
+        adapter_dir: str | None = None,
+        *,
+        quantization: str = "none",
     ):
         if quantization not in ("none", "nf4"):
             raise ValueError("多模态重排量化方式只支持 none 或 nf4。")
@@ -122,7 +148,9 @@ class QwenVLReranker:
         if quantization == "nf4" and (self.path / ".research-agent-quantized.json").is_file():
             raise ValueError("该检查点已经量化，请将运行时量化设置为 none。")
         self.adapter = _validate_adapter(adapter_dir) if adapter_dir else None
-        self.identity = f"Qwen3-VL-Reranker ({self.path.name})" + (f" + LoRA ({self.adapter.name})" if self.adapter else "")
+        self.identity = f"Qwen3-VL-Reranker ({self.path.name})" + (
+            f" + LoRA ({self.adapter.name})" if self.adapter else ""
+        )
         if quantization != "none":
             self.identity += f" + {quantization.upper()}"
         self.device = device
@@ -151,9 +179,13 @@ class QwenVLReranker:
                 # Keep bounded headroom; actual image inference can still exceed it.
                 headroom = max(512_000_000, min(1_500_000_000, self.weight_bytes // 10))
                 # NF4 reduces linear weights, while embeddings and vision layers need extra space.
-                estimated_weights = self.weight_bytes if self.quantization == "none" else int(self.weight_bytes * 0.35)
+                estimated_weights = (
+                    self.weight_bytes if self.quantization == "none" else int(self.weight_bytes * 0.35)
+                )
                 if free < estimated_weights + headroom:
-                    raise MultimodalRerankerError("显卡空闲显存不足以加载多模态重排模型，请使用更大显存的设备。")
+                    raise MultimodalRerankerError(
+                        "显卡空闲显存不足以加载多模态重排模型，请使用更大显存的设备。"
+                    )
                 # Qwen is trained in BF16; prefer its wider numeric range when the selected GPU supports it.
                 with torch.cuda.device(torch.device(self.device)):
                     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
@@ -167,7 +199,9 @@ class QwenVLReranker:
                     device_index = torch.cuda.current_device()
                 model_kwargs.update(
                     quantization_config=BitsAndBytesConfig(
-                        load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_use_double_quant=True,
                         bnb_4bit_compute_dtype=dtype,
                     ),
                     device_map={"": device_index},
@@ -194,7 +228,9 @@ class QwenVLReranker:
             raise
         except ImportError as exc:
             if self.quantization == "nf4":
-                raise MultimodalRerankerError("缺少 NF4 量化依赖，请安装 multimodal-quantization extra。") from exc
+                raise MultimodalRerankerError(
+                    "缺少 NF4 量化依赖，请安装 multimodal-quantization extra。"
+                ) from exc
             raise MultimodalRerankerError("缺少多模态重排依赖，请安装项目的 multimodal 依赖。") from exc
         except Exception as exc:
             raise MultimodalRerankerError("多模态重排模型加载失败，请检查依赖版本、模型文件及显存。") from exc
@@ -250,15 +286,21 @@ class RemoteQwenVLReranker:
                 )
                 response.raise_for_status()
                 body = response.json()
-            if (not isinstance(body, dict) or not isinstance(body.get("scores"), list)
-                    or not isinstance(body.get("model"), str) or not 1 <= len(body["model"]) <= 200):
+            if (
+                not isinstance(body, dict)
+                or not isinstance(body.get("scores"), list)
+                or not isinstance(body.get("model"), str)
+                or not 1 <= len(body["model"]) <= 200
+            ):
                 raise ValueError("invalid response")
             self.identity = f"{body['model']}（远程服务）"
             return body["scores"]
         except MultimodalRerankerError:
             raise
         except (httpx.HTTPError, ValueError, OSError) as exc:
-            raise MultimodalRerankerError("远程多模态重排服务不可用，请检查 SSH 隧道、令牌和服务器。") from exc
+            raise MultimodalRerankerError(
+                "远程多模态重排服务不可用，请检查 SSH 隧道、令牌和服务器。"
+            ) from exc
 
 
 def rerank_candidates(store, project_id, query, query_image, candidates, pages, reranker, *, limit):
@@ -303,7 +345,8 @@ def rerank_candidates(store, project_id, query, query_image, candidates, pages, 
         if item.get("kind") == "page":
             page = page_map.get(item.get("id"))
             if not page or (item.get("document_id"), item.get("page_number")) != (
-                page["document_id"], page["page_number"]
+                page["document_id"],
+                page["page_number"],
             ):
                 raise MultimodalRerankerError("重排候选页面无法在当前课题中核实。")
             doc_id = page["document_id"]
@@ -331,7 +374,13 @@ def rerank_candidates(store, project_id, query, query_image, candidates, pages, 
             score_batch()
     score_batch()
     ranked = [
-        {**item, "retrieval_score": item["score"], "retrieval_rank": rank, "rerank_score": score, "score": score}
+        {
+            **item,
+            "retrieval_score": item["score"],
+            "retrieval_rank": rank,
+            "rerank_score": score,
+            "score": score,
+        }
         for rank, (item, score) in enumerate(zip(candidates, scores, strict=True), 1)
     ]
     ranked.sort(key=lambda item: (-item["rerank_score"], item["retrieval_rank"]))

@@ -24,26 +24,46 @@ def write_checkpoint(path, shards):
     )
     (path / "score").mkdir(exist_ok=True)
     (path / "score" / "config.json").write_text("{}", encoding="utf-8")
-    (path / "modules.json").write_text(json.dumps([
-        {"type": "sentence_transformers.base.modules.transformer.Transformer"},
-        {"type": "sentence_transformers.cross_encoder.modules.logit_score.LogitScore", "path": "score"},
-    ]), encoding="utf-8")
+    (path / "modules.json").write_text(
+        json.dumps(
+            [
+                {"type": "sentence_transformers.base.modules.transformer.Transformer"},
+                {
+                    "type": "sentence_transformers.cross_encoder.modules.logit_score.LogitScore",
+                    "path": "score",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
     (path / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {f"tensor-{i}": name for i, name in enumerate(shards)}}), encoding="utf-8"
     )
 
 
-@pytest.mark.parametrize(("device", "supports_bf16", "expected"), [
-    ("cpu", False, "fp32"), ("cuda:0", True, "bf16"), ("cuda:0", False, "fp16"),
-])
-def test_model_uses_the_numeric_type_supported_by_device(tmp_path, monkeypatch, device, supports_bf16, expected):
+@pytest.mark.parametrize(
+    ("device", "supports_bf16", "expected"),
+    [
+        ("cpu", False, "fp32"),
+        ("cuda:0", True, "bf16"),
+        ("cuda:0", False, "fp16"),
+    ],
+)
+def test_model_uses_the_numeric_type_supported_by_device(
+    tmp_path, monkeypatch, device, supports_bf16, expected
+):
     write_checkpoint(tmp_path, ["one.safetensors"])
     (tmp_path / "one.safetensors").write_bytes(b"one")
     fake_torch = SimpleNamespace(
-        float32="fp32", float16="fp16", bfloat16="bf16", device=lambda item: item,
+        float32="fp32",
+        float16="fp16",
+        bfloat16="bf16",
+        device=lambda item: item,
         cuda=SimpleNamespace(
-            is_available=lambda: True, mem_get_info=lambda _: (2_000_000_000, 2_000_000_000),
-            device=lambda _: nullcontext(), is_bf16_supported=lambda: supports_bf16,
+            is_available=lambda: True,
+            mem_get_info=lambda _: (2_000_000_000, 2_000_000_000),
+            device=lambda _: nullcontext(),
+            is_bf16_supported=lambda: supports_bf16,
         ),
     )
     captured = {}
@@ -65,11 +85,16 @@ def test_nf4_passes_explicit_cuda_quantization_and_limits_image_size(tmp_path, m
     write_checkpoint(tmp_path, ["one.safetensors"])
     (tmp_path / "one.safetensors").write_bytes(b"one")
     fake_torch = SimpleNamespace(
-        float32="fp32", float16="fp16", bfloat16="bf16",
+        float32="fp32",
+        float16="fp16",
+        bfloat16="bf16",
         device=lambda _: SimpleNamespace(index=0),
         cuda=SimpleNamespace(
-            is_available=lambda: True, mem_get_info=lambda _: (3_000_000_000, 4_000_000_000),
-            device=lambda _: nullcontext(), is_bf16_supported=lambda: False, empty_cache=lambda: None,
+            is_available=lambda: True,
+            mem_get_info=lambda _: (3_000_000_000, 4_000_000_000),
+            device=lambda _: nullcontext(),
+            is_bf16_supported=lambda: False,
+            empty_cache=lambda: None,
         ),
     )
     captured = {}
@@ -157,9 +182,17 @@ def test_managed_download_is_not_loadable_until_verified(tmp_path):
     with pytest.raises(MultimodalRerankerError):
         _validate_checkpoint(str(tmp_path))
     (tmp_path / ".research-agent-verified.json").write_text(
-        json.dumps({"weights": {"one.safetensors": {
-            "size": 3, "mtime_ns": (tmp_path / "one.safetensors").stat().st_mtime_ns
-        }}}), encoding="utf-8"
+        json.dumps(
+            {
+                "weights": {
+                    "one.safetensors": {
+                        "size": 3,
+                        "mtime_ns": (tmp_path / "one.safetensors").stat().st_mtime_ns,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
     )
     assert _validate_checkpoint(str(tmp_path))[1] == 3
     (tmp_path / "one.safetensors").write_bytes(b"one-more-byte")
@@ -172,10 +205,15 @@ def test_managed_quantized_checkpoint_rejects_changed_shards(tmp_path):
     shard = tmp_path / "one.safetensors"
     shard.write_bytes(b"one")
     marker = tmp_path / ".research-agent-quantized.json"
-    marker.write_text(json.dumps({
-        "quantization": "bitsandbytes-nf4-double",
-        "weights": {"one.safetensors": {"size": 3, "mtime_ns": shard.stat().st_mtime_ns}},
-    }), encoding="utf-8")
+    marker.write_text(
+        json.dumps(
+            {
+                "quantization": "bitsandbytes-nf4-double",
+                "weights": {"one.safetensors": {"size": 3, "mtime_ns": shard.stat().st_mtime_ns}},
+            }
+        ),
+        encoding="utf-8",
+    )
     assert _validate_checkpoint(str(tmp_path))[1] == 3
     with pytest.raises(ValueError, match="已经量化"):
         QwenVLReranker(str(tmp_path), "cuda", quantization="nf4")
@@ -218,8 +256,7 @@ def test_reranking_bounds_render_batches_and_orders_scores_across_batches():
             return [float(document["text"].split("\n")[-1]) for document in documents]
 
     candidates = [
-        {"id": f"chunk:{i}", "kind": "chunk", "title": "doc", "text": str(i), "score": 0.1}
-        for i in range(7)
+        {"id": f"chunk:{i}", "kind": "chunk", "title": "doc", "text": str(i), "score": 0.1} for i in range(7)
     ]
     reranker = Reranker()
     ranked, trace = rerank_candidates(None, "pid", "question", None, candidates, [], reranker, limit=3)
@@ -240,8 +277,7 @@ def test_reranking_does_not_publish_partial_scores_if_later_batch_fails():
             return [1.0] * len(documents) if self.calls == 1 else [float("nan")]
 
     candidates = [
-        {"id": f"chunk:{i}", "kind": "chunk", "title": "doc", "text": str(i), "score": 0.1}
-        for i in range(5)
+        {"id": f"chunk:{i}", "kind": "chunk", "title": "doc", "text": str(i), "score": 0.1} for i in range(5)
     ]
     with pytest.raises(MultimodalRerankerError):
         rerank_candidates(None, "pid", "question", None, candidates, [], Reranker(), limit=3)

@@ -41,8 +41,12 @@ class TextCrossEncoder:
             self.model = handle.model
             with handle.lock:
                 scores = handle.model.predict(
-                    [(text, value) for value in values], batch_size=8, show_progress_bar=False,
-                    convert_to_numpy=True, convert_to_tensor=False, activation_fn=_raw_activation(),
+                    [(text, value) for value in values],
+                    batch_size=8,
+                    show_progress_bar=False,
+                    convert_to_numpy=True,
+                    convert_to_tensor=False,
+                    activation_fn=_raw_activation(),
                 )
             return scores.tolist() if hasattr(scores, "tolist") else list(scores)
         except Exception as exc:
@@ -67,8 +71,13 @@ def main():
     try:
         reranker = TextCrossEncoder(args.model_dir, args.device, identity)
         server = make_server(
-            reranker, token, args.port, max_documents=MAX_CANDIDATES,
-            max_text_chars=22001, max_body_bytes=5_000_000, allow_image=False,
+            reranker,
+            token,
+            args.port,
+            max_documents=MAX_CANDIDATES,
+            max_text_chars=22001,
+            max_body_bytes=5_000_000,
+            allow_image=False,
         )
     except (NeuralRankerError, ValueError, OSError) as exc:
         parser.exit(2, f"无法启动文字重排服务：{exc}\n")

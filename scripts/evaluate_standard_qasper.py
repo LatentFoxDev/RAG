@@ -17,11 +17,15 @@ def main():
     corpus = ROOT / "artifacts/qasper-diagnostic-train-20261101-v1/corpus.jsonl"
     query = ROOT / "artifacts/qasper-diagnostic-train-20261101-v1/queries.jsonl"
     base = ROOT / "artifacts/qasper-study-results-20261102-v1/qasper-domain-heldout-v1"
-    methods = {"bge_pretrained": base / "eval-base/per-query.jsonl",
-               "bge_qasper_finetuned": base / "eval-random/per-query.jsonl"}
+    methods = {
+        "bge_pretrained": base / "eval-base/per-query.jsonl",
+        "bge_qasper_finetuned": base / "eval-random/per-query.jsonl",
+    }
     result = evaluate(corpus, query, methods)
     paths = {"corpus": corpus, "queries": query, **methods}
-    result["inputs_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+    result["inputs_sha256"] = {
+        name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()
+    }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)

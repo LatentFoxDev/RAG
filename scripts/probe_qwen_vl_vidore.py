@@ -33,8 +33,12 @@ def file_hash(path):
 
 
 def choose_queries(rows):
-    eligible = [row for row in rows if set(row["content_types"]) & VISUAL_TYPES
-                and len(row["rankings_top10"]["hybrid"]) >= CANDIDATE_COUNT]
+    eligible = [
+        row
+        for row in rows
+        if set(row["content_types"]) & VISUAL_TYPES
+        and len(row["rankings_top10"]["hybrid"]) >= CANDIDATE_COUNT
+    ]
     if len(eligible) < SAMPLE_SIZE:
         raise ValueError("可用的视觉问题数量不足")
     return random.Random(SEED).sample(eligible, SAMPLE_SIZE)
@@ -58,7 +62,9 @@ def main():
     needed = {str(page) for row in selected for page in row["rankings_top10"]["hybrid"][:CANDIDATE_COUNT]}
     pages = {}
     for path in sorted((dataset / "corpus").glob("*.parquet")):
-        for batch in pq.ParquetFile(path).iter_batches(batch_size=16, columns=["corpus_id", "doc_id", "markdown", "image"]):
+        for batch in pq.ParquetFile(path).iter_batches(
+            batch_size=16, columns=["corpus_id", "doc_id", "markdown", "image"]
+        ):
             for row in batch.to_pylist():
                 page_id = str(row["corpus_id"])
                 if page_id in needed:
@@ -81,13 +87,19 @@ def main():
         "dataset": "vidore/vidore_v3_computer_science@d5cc75883d92e294f0c0fc2662551c9708a06ebc",
         "baseline_file_sha256": file_hash(baseline),
         "baseline": "saved historical BM25 + SigLIP RRF top five, not the current ColSmol pipeline",
-        "sampling": {"seed": SEED, "queries": SAMPLE_SIZE, "candidate_count": CANDIDATE_COUNT,
-                     "content_types": sorted(VISUAL_TYPES)},
+        "sampling": {
+            "seed": SEED,
+            "queries": SAMPLE_SIZE,
+            "candidate_count": CANDIDATE_COUNT,
+            "content_types": sorted(VISUAL_TYPES),
+        },
         "selected_query_ids": [row["query_id"] for row in selected],
         "input": "dataset page image resized to <=1536px and markdown first 4000 characters",
         "limitations": "previously examined test split; sparse qrels, unjudged treated as zero for metrics",
     }
-    (args.output / "protocol.json").write_text(json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8")
+    (args.output / "protocol.json").write_text(
+        json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     results = []
     started = perf_counter()
     with (args.output / "per-query.jsonl").open("x", encoding="utf-8") as saved:
@@ -97,17 +109,21 @@ def main():
             scores = []
             query_started = perf_counter()
             for offset in range(0, len(inputs), 4):
-                scores.extend(reranker.predict({"text": row["query"]}, inputs[offset:offset + 4]))
+                scores.extend(reranker.predict({"text": row["query"]}, inputs[offset : offset + 4]))
             if len(scores) != len(candidates) or any(
                 isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
                 for score in scores
             ):
                 raise ValueError("远程重排结果无效")
-            ranked = [item for _, item in sorted(zip(scores, candidates, strict=True),
-                                                 key=lambda pair: -pair[0])]
+            ranked = [
+                item for _, item in sorted(zip(scores, candidates, strict=True), key=lambda pair: -pair[0])
+            ]
             result = {
-                "query_id": row["query_id"], "query": row["query"], "gold": row["gold"],
-                "baseline": candidates, "reranked": ranked,
+                "query_id": row["query_id"],
+                "query": row["query"],
+                "gold": row["gold"],
+                "baseline": candidates,
+                "reranked": ranked,
                 "scores": dict(zip(candidates, scores, strict=True)),
                 "image_sha256": {page_id: pages[page_id]["sha256"] for page_id in candidates},
                 "baseline_metrics_at_5": evaluate_ranked(candidates, row["gold"], 5),
@@ -121,7 +137,8 @@ def main():
             results.append(result)
             print(f"已完成 {len(results)}/{SAMPLE_SIZE} 个问题", flush=True)
     summary = {
-        "queries": len(results), "elapsed_seconds": round(perf_counter() - started, 3),
+        "queries": len(results),
+        "elapsed_seconds": round(perf_counter() - started, 3),
         "observed_model": reranker.identity,
         "baseline_hit_at_1": sum(row["baseline_hit_at_1"] for row in results) / len(results),
         "reranked_hit_at_1": sum(row["reranked_hit_at_1"] for row in results) / len(results),

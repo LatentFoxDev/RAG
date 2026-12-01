@@ -30,7 +30,9 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path, device: str)
     ]:
         raise ValueError("输入问题集合与原实验协议不一致。")
     model_files = sorted(
-        path for path in model_dir.iterdir() if path.is_file() and path.suffix in {".json", ".safetensors", ".txt", ".model"}
+        path
+        for path in model_dir.iterdir()
+        if path.is_file() and path.suffix in {".json", ".safetensors", ".txt", ".model"}
     )
     if not any(path.suffix == ".safetensors" for path in model_files):
         raise ValueError("缺少安全格式的重排模型权重。")
@@ -47,7 +49,9 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path, device: str)
         "comparison": "rerank the frozen original top-100 candidates; same top-8 output budget as original and multi-round",
         "model_note": "pretrained MS MARCO CrossEncoder; no fine-tuning and no LLM calls",
     }
-    (output / "protocol.json").write_text(json.dumps(ablation_protocol, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output / "protocol.json").write_text(
+        json.dumps(ablation_protocol, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     papers = json.loads(raw)
     values = []
     total_started = time.perf_counter()
@@ -70,9 +74,13 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path, device: str)
         ):
             raise ValueError("固定候选不完整、重复或与首轮结果不一致。")
         started = time.perf_counter()
-        reranked = rerank_local(qa["question"], [by_id[cid] for cid in candidate_ids], str(model_dir), 8, device)
+        reranked = rerank_local(
+            qa["question"], [by_id[cid] for cid in candidate_ids], str(model_dir), 8, device
+        )
         elapsed = round(time.perf_counter() - started, 3)
-        scored = score_selection([{"chunk_id": item["id"]} for item in reranked], by_id, references, paragraphs)
+        scored = score_selection(
+            [{"chunk_id": item["id"]} for item in reranked], by_id, references, paragraphs
+        )
         values.append(
             {
                 "paper_id": row["paper_id"],
@@ -85,15 +93,25 @@ def run(dataset: Path, source: Path, output: Path, model_dir: Path, device: str)
         )
         print(f"固定候选重排 {index}/{len(rows)}。", flush=True)
     (output / "per-question.jsonl").write_text(
-        "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in values), encoding="utf-8"
+        "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in values),
+        encoding="utf-8",
     )
-    summary = {"questions": len(values), "total_seconds_including_model_load": round(time.perf_counter() - total_started, 3)}
+    summary = {
+        "questions": len(values),
+        "total_seconds_including_model_load": round(time.perf_counter() - total_started, 3),
+    }
     for name in ("baseline", "multi_round", "cross_encoder"):
         summary[name] = {
             "complete": sum(row[name]["complete_annotated_set"] for row in values),
             "mean_fraction": statistics.mean(row[name]["best_reference_fraction"] for row in values),
-            "wins_vs_baseline": sum(row[name]["complete_annotated_set"] and not row["baseline"]["complete_annotated_set"] for row in values),
-            "losses_vs_baseline": sum(row["baseline"]["complete_annotated_set"] and not row[name]["complete_annotated_set"] for row in values),
+            "wins_vs_baseline": sum(
+                row[name]["complete_annotated_set"] and not row["baseline"]["complete_annotated_set"]
+                for row in values
+            ),
+            "losses_vs_baseline": sum(
+                row["baseline"]["complete_annotated_set"] and not row[name]["complete_annotated_set"]
+                for row in values
+            ),
         }
     summary["rerank_seconds_median_including_first_model_load"] = statistics.median(
         row["rerank_seconds_including_model_load"] for row in values

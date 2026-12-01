@@ -117,7 +117,9 @@ def workspace(tmp_path):
 
 
 @pytest.mark.parametrize(("image_device", "expected"), [("inherit", "cuda"), ("cpu", "cpu")])
-def test_image_encoder_device_can_differ_from_document_encoder(workspace, monkeypatch, image_device, expected):
+def test_image_encoder_device_can_differ_from_document_encoder(
+    workspace, monkeypatch, image_device, expected
+):
     client, app = workspace
     pid = make_project(client)
     calls = []
@@ -256,8 +258,15 @@ def test_unified_runs_text_reranker_before_page_fusion_and_qwen(workspace):
             return [10.0 if item["image"].getpixel((10, 10))[0] > 200 else 0.0 for item in documents]
 
     token = "fixture-text-service-token"
-    server = make_server(TextModel(), token, 0, max_documents=100, max_text_chars=22001,
-                         max_body_bytes=5_000_000, allow_image=False)
+    server = make_server(
+        TextModel(),
+        token,
+        0,
+        max_documents=100,
+        max_text_chars=22001,
+        max_body_bytes=5_000_000,
+        allow_image=False,
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -341,10 +350,17 @@ def test_failed_followup_text_reranking_is_visible_and_keeps_first_results(works
     async def retrieve(_pid, query, _limit):
         if query == "followup":
             raise NeuralRankerError("fixture unavailable")
-        return [{
-            "id": "first", "document_id": "doc", "title": "doc", "text": "red evidence",
-            "locator": "text", "neural_score": 1.0, "neural_model": "fixture-bge",
-        }]
+        return [
+            {
+                "id": "first",
+                "document_id": "doc",
+                "title": "doc",
+                "text": "red evidence",
+                "locator": "text",
+                "neural_score": 1.0,
+                "neural_model": "fixture-bge",
+            }
+        ]
 
     async def followup(_question, first, callback, _model, *, limit):
         with pytest.raises(NeuralRankerError):
@@ -411,7 +427,7 @@ def test_reranking_runs_after_multiround_with_a_larger_candidate_window(workspac
     assert response.json()["results"][0]["page_number"] == 2
 
 
-@pytest.mark.parametrize("scores", [[float('nan')], [], [1.0, 2.0]])
+@pytest.mark.parametrize("scores", [[float("nan")], [], [1.0, 2.0]])
 def test_invalid_multimodal_reranker_scores_leave_original_order_and_warn(workspace, scores):
     class BadReranker:
         identity = "bad-model"
@@ -435,7 +451,16 @@ def test_invalid_multimodal_reranker_scores_leave_original_order_and_warn(worksp
 def test_unified_fusion_deduplicates_page_text_and_does_not_invent_page_mappings():
     from research_agent.unified_retrieval import fuse_results
 
-    pages = [{"id": "d:p1", "document_id": "d", "page_number": 1, "title": "doc", "text": "a b", "locator": "第 1 页"}]
+    pages = [
+        {
+            "id": "d:p1",
+            "document_id": "d",
+            "page_number": 1,
+            "title": "doc",
+            "text": "a b",
+            "locator": "第 1 页",
+        }
+    ]
     chunks = [
         {"id": "a", "document_id": "d", "title": "doc", "text": "a", "locator": "第 1 页 · 字符 1–1"},
         {

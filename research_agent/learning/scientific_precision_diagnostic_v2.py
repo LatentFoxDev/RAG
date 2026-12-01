@@ -40,13 +40,27 @@ SAMPLE_SIZE = 48
 SAMPLE_SALT = "scientific-precision-20261105-v1"
 MIN_PIXELS, MAX_PIXELS = 28 * 28, 600 * 600
 NF4_ATOL = 1e-5
-MODEL_CONFIGS = ("config.json", "modules.json", "sentence_bert_config.json", "config_sentence_transformers.json",
-                 "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "1_LogitScore/config.json")
+MODEL_CONFIGS = (
+    "config.json",
+    "modules.json",
+    "sentence_bert_config.json",
+    "config_sentence_transformers.json",
+    "preprocessor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "1_LogitScore/config.json",
+)
 
 
 def dependency_hashes():
-    return {name: digest(Path(module.__file__)) for name, module in
-            (("window", window_module), ("multimodal_reranker", reranker_module), ("fusion", fusion_module))}
+    return {
+        name: digest(Path(module.__file__))
+        for name, module in (
+            ("window", window_module),
+            ("multimodal_reranker", reranker_module),
+            ("fusion", fusion_module),
+        )
+    }
 
 
 def runtime_versions():
@@ -63,7 +77,9 @@ def sample_questions(qids, size=SAMPLE_SIZE):
     ids = list(qids)
     if len(ids) != len(set(ids)) or not 0 < size <= len(ids):
         raise ValueError("Invalid question set or sample size")
-    return sorted(ids, key=lambda qid: (hashlib.sha256(f"{SAMPLE_SALT}:{qid}".encode()).hexdigest(), qid))[:size]
+    return sorted(ids, key=lambda qid: (hashlib.sha256(f"{SAMPLE_SALT}:{qid}".encode()).hexdigest(), qid))[
+        :size
+    ]
 
 
 def score_statistics(scores):
@@ -71,8 +87,12 @@ def score_statistics(scores):
     if len(values) != 40 or not all(math.isfinite(v) for v in values):
         raise ValueError("Expected exactly 40 finite scores")
     ordered = sorted(values, reverse=True)
-    return {"unique_scores": len(set(values)), "duplicate_scores": len(values) - len(set(values)),
-            "all_equal": len(set(values)) == 1, "tie_crossing_rank20": ordered[19] == ordered[20]}
+    return {
+        "unique_scores": len(set(values)),
+        "duplicate_scores": len(values) - len(set(values)),
+        "all_equal": len(set(values)) == 1,
+        "tie_crossing_rank20": ordered[19] == ordered[20],
+    }
 
 
 def validate_saved(query, row):
@@ -87,10 +107,12 @@ def validate_saved(query, row):
     nf4, bf16 = row.get("nf4_scores"), row.get("bf16_scores")
     if not isinstance(bf16, list):
         raise ValueError("Saved BF16 scores missing")
-    if (row.get("ranking_nf4_20") != sorted_by_qwen(ids, nf4)
-            or row.get("ranking_bf16_20") != sorted_by_qwen(ids, bf16)
-            or row.get("nf4_ties") != score_statistics(nf4)
-            or row.get("bf16_ties") != score_statistics(bf16)):
+    if (
+        row.get("ranking_nf4_20") != sorted_by_qwen(ids, nf4)
+        or row.get("ranking_bf16_20") != sorted_by_qwen(ids, bf16)
+        or row.get("nf4_ties") != score_statistics(nf4)
+        or row.get("bf16_ties") != score_statistics(bf16)
+    ):
         raise ValueError("Saved ranking or tie statistics are inconsistent")
 
 
@@ -134,42 +156,78 @@ def prepare(args):
             score = float(saved["score"])
             if not math.isfinite(score):
                 raise ValueError("Saved NF4 score is not finite")
-            entries.append({"id": candidate["id"], "corpus_id": page["corpus_id"],
-                            "image_sha256": image_hashes[str(page["corpus_id"])],
-                            "text": content, "text_sha256": text_hash, "nf4_score": score})
-        plan.append({"query_id": qid, "query": query, "query_sha256": hashlib.sha256(query.encode()).hexdigest(),
-                     "candidates": entries})
+            entries.append(
+                {
+                    "id": candidate["id"],
+                    "corpus_id": page["corpus_id"],
+                    "image_sha256": image_hashes[str(page["corpus_id"])],
+                    "text": content,
+                    "text_sha256": text_hash,
+                    "nf4_score": score,
+                }
+            )
+        plan.append(
+            {
+                "query_id": qid,
+                "query": query,
+                "query_sha256": hashlib.sha256(query.encode()).hexdigest(),
+                "candidates": entries,
+            }
+        )
     args.output.mkdir(parents=True, exist_ok=False)
     write(args.output / "plan.json", plan)
-    protocol = {"purpose": "exploratory BF16 vs NF4 same-candidate precision diagnostic",
-                "question_selection": "48 smallest SHA256(salt:query_id); independent of labels",
-                "salt": SAMPLE_SALT, "questions": len(plan), "selected_question_ids": chosen,
-                "selection_timing": "after overall results were inspected; not a clean held-out test",
-                "source_files_sha256": {name: digest(args.source / name) for name in SOURCE_FILES},
-                "window_files_sha256": {name: digest(args.window / name) for name in
-                                         ("protocol.json", "image-sha256.json", "scores-0.jsonl", "scores-1.jsonl")},
-                "model_weight_sha256": old_protocol["model_weight_sha256"],
-                "model_config_sha256": {name: digest(args.qwen / name) for name in MODEL_CONFIGS},
-                "plan_sha256": digest(args.output / "plan.json"), "script_sha256": digest(Path(__file__)),
-                "dependency_sha256": dependency_hashes(), "runtime_versions": runtime_versions(),
-                "prompt_sha256": hashlib.sha256(PROMPT.encode()).hexdigest(),
-                "bf16": {"weight": "original bf16 checkpoint", "compute_dtype": "bfloat16"},
-                "nf4": {"weight": "same checkpoint quantized at runtime", "compute_dtype": "bfloat16",
-                        "double_quant": True},
-                "shared": {"max_length": 8192, "min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS,
-                           "batch_size": 1, "document_modality_order": ["image", "text"],
-                           "warm_up": "original first source page as image then text, query warm up",
-                           "inputs": "question + original page image + title and quote or page text"},
-                "nf4_recheck": {"first_hashed_questions": 3, "pages_per_question": 2, "max_abs_error": NF4_ATOL},
-                "limitations": ["two English textbooks", "48 questions after prior test-set exploration",
-                                "no label or answer evaluation", "different results may depend on hardware/library versions"]}
+    protocol = {
+        "purpose": "exploratory BF16 vs NF4 same-candidate precision diagnostic",
+        "question_selection": "48 smallest SHA256(salt:query_id); independent of labels",
+        "salt": SAMPLE_SALT,
+        "questions": len(plan),
+        "selected_question_ids": chosen,
+        "selection_timing": "after overall results were inspected; not a clean held-out test",
+        "source_files_sha256": {name: digest(args.source / name) for name in SOURCE_FILES},
+        "window_files_sha256": {
+            name: digest(args.window / name)
+            for name in ("protocol.json", "image-sha256.json", "scores-0.jsonl", "scores-1.jsonl")
+        },
+        "model_weight_sha256": old_protocol["model_weight_sha256"],
+        "model_config_sha256": {name: digest(args.qwen / name) for name in MODEL_CONFIGS},
+        "plan_sha256": digest(args.output / "plan.json"),
+        "script_sha256": digest(Path(__file__)),
+        "dependency_sha256": dependency_hashes(),
+        "runtime_versions": runtime_versions(),
+        "prompt_sha256": hashlib.sha256(PROMPT.encode()).hexdigest(),
+        "bf16": {"weight": "original bf16 checkpoint", "compute_dtype": "bfloat16"},
+        "nf4": {
+            "weight": "same checkpoint quantized at runtime",
+            "compute_dtype": "bfloat16",
+            "double_quant": True,
+        },
+        "shared": {
+            "max_length": 8192,
+            "min_pixels": MIN_PIXELS,
+            "max_pixels": MAX_PIXELS,
+            "batch_size": 1,
+            "document_modality_order": ["image", "text"],
+            "warm_up": "original first source page as image then text, query warm up",
+            "inputs": "question + original page image + title and quote or page text",
+        },
+        "nf4_recheck": {"first_hashed_questions": 3, "pages_per_question": 2, "max_abs_error": NF4_ATOL},
+        "limitations": [
+            "two English textbooks",
+            "48 questions after prior test-set exploration",
+            "no label or answer evaluation",
+            "different results may depend on hardware/library versions",
+        ],
+    }
     write(args.output / "protocol.json", protocol)
     print(f"Frozen {len(plan)} questions × 40 same-candidate inputs", flush=True)
 
 
 def check(args):
     protocol = read(args.output / "protocol.json")
-    if digest(Path(__file__)) != protocol["script_sha256"] or digest(args.output / "plan.json") != protocol["plan_sha256"]:
+    if (
+        digest(Path(__file__)) != protocol["script_sha256"]
+        or digest(args.output / "plan.json") != protocol["plan_sha256"]
+    ):
         raise ValueError("Frozen implementation or input plan changed")
     if hashlib.sha256(PROMPT.encode()).hexdigest() != protocol["prompt_sha256"]:
         raise ValueError("Prompt changed")
@@ -230,16 +288,28 @@ def verify_nf4(args):
         for item in query["candidates"][:2]:
             doc = open_document(args, item)
             value = float(model.predict({"text": query["query"]}, [doc])[0])
-            differences.append({"query_id": query["query_id"], "id": item["id"],
-                                "old": item["nf4_score"], "new": value,
-                                "absolute_difference": abs(value - item["nf4_score"])})
+            differences.append(
+                {
+                    "query_id": query["query_id"],
+                    "id": item["id"],
+                    "old": item["nf4_score"],
+                    "new": value,
+                    "absolute_difference": abs(value - item["nf4_score"]),
+                }
+            )
     maxdiff = max(x["absolute_difference"] for x in differences)
     if not math.isfinite(maxdiff) or maxdiff > NF4_ATOL:
         raise ValueError(f"NF4 reproducibility check failed: max diff {maxdiff} > {NF4_ATOL}")
-    result = {"status": "passed", "samples": differences, "max_abs_difference": maxdiff,
-              "protocol_sha256": digest(args.output / "protocol.json"), "model": model.identity,
-              "gpu": torch.cuda.get_device_name(), "compute_capability": torch.cuda.get_device_capability(),
-              "cuda_runtime": torch.version.cuda}
+    result = {
+        "status": "passed",
+        "samples": differences,
+        "max_abs_difference": maxdiff,
+        "protocol_sha256": digest(args.output / "protocol.json"),
+        "model": model.identity,
+        "gpu": torch.cuda.get_device_name(),
+        "compute_capability": torch.cuda.get_device_capability(),
+        "cuda_runtime": torch.version.cuda,
+    }
     target = args.output / "nf4-repro.json"
     if target.exists():
         raise ValueError("NF4 repro output already exists")
@@ -253,19 +323,32 @@ def score(args):
 
     _, plan = check(args)
     repro = read(args.output / "nf4-repro.json")
-    if repro.get("status") != "passed" or repro.get("protocol_sha256") != digest(args.output / "protocol.json"):
+    if repro.get("status") != "passed" or repro.get("protocol_sha256") != digest(
+        args.output / "protocol.json"
+    ):
         raise ValueError("NF4 reproducibility must pass first")
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError("BF16 CUDA GPU required")
     torch.set_num_threads(4)
-    model = CrossEncoder(str(args.qwen), device="cuda", local_files_only=True, trust_remote_code=False,
-                         max_length=8192, model_kwargs={"torch_dtype": torch.bfloat16, "use_safetensors": True},
-                         processor_kwargs={"min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS})
+    model = CrossEncoder(
+        str(args.qwen),
+        device="cuda",
+        local_files_only=True,
+        trust_remote_code=False,
+        max_length=8192,
+        model_kwargs={"torch_dtype": torch.bfloat16, "use_safetensors": True},
+        processor_kwargs={"min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS},
+    )
     if not model.supports("image"):
         raise ValueError("Model cannot handle images")
     model.eval()
-    model.predict([({"text": "warm up"}, warm_up_document(args))], prompt=PROMPT,
-                  batch_size=1, show_progress_bar=False, convert_to_numpy=True)
+    model.predict(
+        [({"text": "warm up"}, warm_up_document(args))],
+        prompt=PROMPT,
+        batch_size=1,
+        show_progress_bar=False,
+        convert_to_numpy=True,
+    )
     target = args.output / f"bf16-scores-{args.shard}.jsonl"
     assigned = [r for r in plan if r["query_id"] % args.shards == args.shard]
     finished = read_rows(target) if target.exists() else {}
@@ -274,9 +357,13 @@ def score(args):
     assigned_by_id = {r["query_id"]: r for r in assigned}
     for qid, row in finished.items():
         validate_saved(assigned_by_id[qid], row)
-    hardware = {"gpu": torch.cuda.get_device_name(), "compute_capability": list(torch.cuda.get_device_capability()),
-                "cuda_runtime": torch.version.cuda, "runtime_versions": runtime_versions(),
-                "protocol_sha256": digest(args.output / "protocol.json")}
+    hardware = {
+        "gpu": torch.cuda.get_device_name(),
+        "compute_capability": list(torch.cuda.get_device_capability()),
+        "cuda_runtime": torch.version.cuda,
+        "runtime_versions": runtime_versions(),
+        "protocol_sha256": digest(args.output / "protocol.json"),
+    }
     hardware_path = args.output / f"hardware-shard-{args.shard}.json"
     if hardware_path.exists() and read(hardware_path) != hardware:
         raise ValueError("GPU/runtime changed for resumed shard")
@@ -288,18 +375,29 @@ def score(args):
                 continue
             scores = []
             for item in query["candidates"]:
-                result = model.predict([({"text": query["query"]}, open_document(args, item))],
-                                       prompt=PROMPT, batch_size=1, show_progress_bar=False, convert_to_numpy=True)
+                result = model.predict(
+                    [({"text": query["query"]}, open_document(args, item))],
+                    prompt=PROMPT,
+                    batch_size=1,
+                    show_progress_bar=False,
+                    convert_to_numpy=True,
+                )
                 value = float(result[0])
                 if not math.isfinite(value):
                     raise ValueError("Non-finite BF16 score")
                 scores.append(value)
             ids = [{"id": item["id"]} for item in query["candidates"]]
             nf4 = [item["nf4_score"] for item in query["candidates"]]
-            row = {"query_id": query["query_id"], "candidate_ids": [i["id"] for i in ids],
-                   "nf4_scores": nf4, "bf16_scores": scores,
-                   "ranking_nf4_20": sorted_by_qwen(ids, nf4), "ranking_bf16_20": sorted_by_qwen(ids, scores),
-                   "nf4_ties": score_statistics(nf4), "bf16_ties": score_statistics(scores)}
+            row = {
+                "query_id": query["query_id"],
+                "candidate_ids": [i["id"] for i in ids],
+                "nf4_scores": nf4,
+                "bf16_scores": scores,
+                "ranking_nf4_20": sorted_by_qwen(ids, nf4),
+                "ranking_bf16_20": sorted_by_qwen(ids, scores),
+                "nf4_ties": score_statistics(nf4),
+                "bf16_ties": score_statistics(scores),
+            }
             validate_saved(query, row)
             stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
             stream.flush()
@@ -323,11 +421,14 @@ def summarize(args):
     result = {"questions": len(rows), "note": "exploratory tie statistics, no qrels or answer evaluation"}
     for precision in ("nf4", "bf16"):
         stats = [r[f"{precision}_ties"] for r in rows.values()]
-        result[precision] = {"mean_unique_scores": float(np.mean([r["unique_scores"] for r in stats])),
-                             "all_equal_questions": sum(r["all_equal"] for r in stats),
-                             "ties_crossing_rank20": sum(r["tie_crossing_rank20"] for r in stats)}
-    result["mean_top20_overlap"] = float(np.mean([len(set(r["ranking_nf4_20"]) & set(r["ranking_bf16_20"])) / 20
-                                                   for r in rows.values()]))
+        result[precision] = {
+            "mean_unique_scores": float(np.mean([r["unique_scores"] for r in stats])),
+            "all_equal_questions": sum(r["all_equal"] for r in stats),
+            "ties_crossing_rank20": sum(r["tie_crossing_rank20"] for r in stats),
+        }
+    result["mean_top20_overlap"] = float(
+        np.mean([len(set(r["ranking_nf4_20"]) & set(r["ranking_bf16_20"])) / 20 for r in rows.values()])
+    )
     write(args.output / "tie-summary.json", result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

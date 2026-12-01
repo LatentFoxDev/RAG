@@ -33,11 +33,22 @@ def main():
                 hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
                 candidates.append({"figure": figure, "caption": "synthetic figure", "image": relative})
             qid = hashlib.sha256(f"{paper}\0{question}\0{positive}".encode("utf-8")).hexdigest()
-            rows[split].append({"paper_id": paper, "question_id": qid, "question": question,
-                                "reference": positive, "candidates": candidates})
-    protocol = {"dataset": f"google/spiqa@{REVISION}", "synthetic_fixture_only": True,
-                "questions": {split: len(values) for split, values in rows.items()},
-                "sampling": {"eval_max_candidates": 5}, "candidate_hit": {"val": 4, "test": 4}}
+            rows[split].append(
+                {
+                    "paper_id": paper,
+                    "question_id": qid,
+                    "question": question,
+                    "reference": positive,
+                    "candidates": candidates,
+                }
+            )
+    protocol = {
+        "dataset": f"google/spiqa@{REVISION}",
+        "synthetic_fixture_only": True,
+        "questions": {split: len(values) for split, values in rows.items()},
+        "sampling": {"eval_max_candidates": 5},
+        "candidate_hit": {"val": 4, "test": 4},
+    }
     for filename, data in (("plan.json", rows), ("protocol.json", protocol), ("image_sha256.json", hashes)):
         (args.output / filename).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print("Created synthetic-only data for pipeline debugging.")

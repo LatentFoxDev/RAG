@@ -207,15 +207,22 @@ def rerank_remote(query: str, chunks: list[dict], url: str, token: str, limit: i
         return []
     parsed = urlparse(url)
     if (
-        parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost")
-        or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/")
+        parsed.scheme != "http"
+        or parsed.hostname not in ("127.0.0.1", "localhost")
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in ("", "/")
         or not token
     ):
         raise NeuralRankerError("远程文字重排需要本机隧道地址和访问令牌。")
     payload = {"query": {"text": query}, "documents": [{"text": text} for _, text in pairs]}
     try:
         with httpx.Client(timeout=180, trust_env=False) as client:
-            response = client.post(f"{url.rstrip('/')}/score", json=payload, headers={"Authorization": f"Bearer {token}"})
+            response = client.post(
+                f"{url.rstrip('/')}/score", json=payload, headers={"Authorization": f"Bearer {token}"}
+            )
             response.raise_for_status()
             body = response.json()
         identity = body.get("model") if isinstance(body, dict) else None

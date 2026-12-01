@@ -222,8 +222,10 @@ def validate_proposal(proposal, aspects: list[dict], question: str, sources: lis
         return "invalid_gap"
     if duplicate_query(proposal.query, previous):
         return "duplicate_query"
-    source = question if proposal.anchor_source_id == "question" else next(
-        (item["text"] for item in sources if item["source_id"] == proposal.anchor_source_id), ""
+    source = (
+        question
+        if proposal.anchor_source_id == "question"
+        else next((item["text"] for item in sources if item["source_id"] == proposal.anchor_source_id), "")
     )
     anchor = _exact_text(proposal.anchor_quote)
     if not source or not anchor or anchor not in _exact_text(source):
@@ -410,16 +412,25 @@ async def multi_round_search(question: str, first_results: list[dict], retrieve,
         if len(rounds) - 1 >= MAX_FOLLOWUPS:
             stop = "round_limit"
             break
-        candidates = ([reflection.next_query] if reflection.next_query is not None else []) + reflection.alternative_queries
+        candidates = (
+            [reflection.next_query] if reflection.next_query is not None else []
+        ) + reflection.alternative_queries
         proposal, problems = None, []
         for candidate in candidates:
-            problem = validate_proposal(candidate, aspects, question, sources, [row["query"] for row in rounds])
+            problem = validate_proposal(
+                candidate, aspects, question, sources, [row["query"] for row in rounds]
+            )
             if problem is None:
                 proposal = candidate
                 break
             problems.append(problem)
             rejected_queries.append(
-                {"round": len(rounds) + 1, "query": candidate.query, "aspect_id": candidate.aspect_id, "reason": problem}
+                {
+                    "round": len(rounds) + 1,
+                    "query": candidate.query,
+                    "aspect_id": candidate.aspect_id,
+                    "reason": problem,
+                }
             )
         if proposal is None:
             stop = problems[0] if problems else "no_query"

@@ -5,8 +5,12 @@ from scripts.probe_qwen_vl_vidore import SAMPLE_SIZE, choose_queries
 
 def test_pilot_sampling_is_fixed_and_does_not_use_relevance_labels():
     rows = [
-        {"query_id": number, "content_types": ["Chart"], "gold": {"1": 2},
-         "rankings_top10": {"hybrid": ["1", "2", "3", "4", "5"]}}
+        {
+            "query_id": number,
+            "content_types": ["Chart"],
+            "gold": {"1": 2},
+            "rankings_top10": {"hybrid": ["1", "2", "3", "4", "5"]},
+        }
         for number in range(12)
     ]
     selected = [row["query_id"] for row in choose_queries(rows)]

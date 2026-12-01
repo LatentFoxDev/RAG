@@ -20,7 +20,7 @@ def test_range_zip_member_checks_crc_and_rejects_unsafe_names(monkeypatch):
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         info = archive.getinfo(name)
     monkeypatch.setattr(spiqa_ranges, "ARCHIVE_SIZE", len(payload))
-    monkeypatch.setattr(spiqa_ranges, "fetch_range", lambda _session, start, end: payload[start:end + 1])
+    monkeypatch.setattr(spiqa_ranges, "fetch_range", lambda _session, start, end: payload[start : end + 1])
     assert spiqa_ranges.fetch_member(None, info) == raw
     info.CRC ^= 1
     with pytest.raises(ValueError, match="CRC"):
@@ -30,11 +30,16 @@ def test_range_zip_member_checks_crc_and_rejects_unsafe_names(monkeypatch):
 
 
 def _paper(paper, question):
-    figures = {f"{paper}-Figure{i}-1.png": {"caption": caption, "content_type": "figure", "figure_type": "plot"}
-               for i, caption in enumerate(("red accuracy result", "blue loss result", "green baseline"), 1)}
+    figures = {
+        f"{paper}-Figure{i}-1.png": {"caption": caption, "content_type": "figure", "figure_type": "plot"}
+        for i, caption in enumerate(("red accuracy result", "blue loss result", "green baseline"), 1)
+    }
     target = list(figures)[-1]
-    return {"paper_id": paper, "all_figures": figures,
-            "qa": [{"question": question, "reference": target, "answer": "must not enter model inputs"}]}
+    return {
+        "paper_id": paper,
+        "all_figures": figures,
+        "qa": [{"question": question, "reference": target, "answer": "must not enter model inputs"}],
+    }
 
 
 def test_plan_avoids_cross_dataset_papers_and_does_not_inject_gold(tmp_path, monkeypatch):
@@ -49,12 +54,14 @@ def test_plan_avoids_cross_dataset_papers_and_does_not_inject_gold(tmp_path, mon
     train = {p: _paper(p, f"red accuracy {p}") for p in ("1000.0001v1", "1000.0002v1", "1000.0003v1")}
     val = {"2000.0001v1": _paper("2000.0001v1", "red accuracy value")}
     test = {"3000.0001v1": _paper("3000.0001v1", "red accuracy score")}
-    for path, value in ((metadata / "train_val/SPIQA_train.json", train),
-                        (metadata / "train_val/SPIQA_val.json", val),
-                        (metadata / "test-A/SPIQA_testA.json", test),
-                        (qasper / "qasper-train-v0.3.json", {}),
-                        (qasper / "qasper-dev-v0.3.json", {"1000.0001": {}}),
-                        (qasper / "qasper-test-v0.3.json", {})):
+    for path, value in (
+        (metadata / "train_val/SPIQA_train.json", train),
+        (metadata / "train_val/SPIQA_val.json", val),
+        (metadata / "test-A/SPIQA_testA.json", test),
+        (qasper / "qasper-train-v0.3.json", {}),
+        (qasper / "qasper-dev-v0.3.json", {"1000.0001": {}}),
+        (qasper / "qasper-test-v0.3.json", {}),
+    ):
         path.write_text(json.dumps(value), encoding="utf-8")
     rows, protocol = spiqa_subset.make_plan(metadata, qasper)
     assert len(rows["train"]) == 2

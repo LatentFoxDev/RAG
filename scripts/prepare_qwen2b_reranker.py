@@ -20,10 +20,22 @@ WEIGHT_SHA256 = "466ec01961061e9d7f804b4fb1625fb6f406106cd1567e026096d4736fa9d5b
 WEIGHT_SIZE = 4_255_140_312
 DEFAULT_DIR = ROOT / "models" / "Qwen3-VL-Reranker-2B-4bd860ac"
 SMALL_FILES = (
-    "1_LogitScore/config.json", "README.md", "added_tokens.json", "additional_chat_templates/reranker.jinja",
-    "chat_template.jinja", "config.json", "config_sentence_transformers.json", "generation_config.json",
-    "merges.txt", "modules.json", "preprocessor_config.json", "sentence_bert_config.json",
-    "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json",
+    "1_LogitScore/config.json",
+    "README.md",
+    "added_tokens.json",
+    "additional_chat_templates/reranker.jinja",
+    "chat_template.jinja",
+    "config.json",
+    "config_sentence_transformers.json",
+    "generation_config.json",
+    "merges.txt",
+    "modules.json",
+    "preprocessor_config.json",
+    "sentence_bert_config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "video_preprocessor_config.json",
     "vocab.json",
 )
 
@@ -59,7 +71,11 @@ def verify_small_file(path: Path, entry: dict) -> None:
     if len(payload) != entry["size"]:
         raise ValueError(f"文件大小不符，未覆盖：{path.name}")
     lfs = entry.get("lfs")
-    valid = hashlib.sha256(payload).hexdigest() == lfs["sha256"] if lfs else git_blob_hash(payload) == entry["blobId"]
+    valid = (
+        hashlib.sha256(payload).hexdigest() == lfs["sha256"]
+        if lfs
+        else git_blob_hash(payload) == entry["blobId"]
+    )
     if not valid:
         raise ValueError(f"文件哈希不符，未覆盖：{path.name}")
 
@@ -81,15 +97,16 @@ def main() -> None:
         raise SystemExit("模型版本与固定版本不符。")
     entries = {entry["rfilename"]: entry for entry in metadata["siblings"]}
     weight_entry = entries.get("model.safetensors", {})
-    if (weight_entry.get("size") != WEIGHT_SIZE
-            or weight_entry.get("lfs", {}).get("sha256") != WEIGHT_SHA256):
+    if weight_entry.get("size") != WEIGHT_SIZE or weight_entry.get("lfs", {}).get("sha256") != WEIGHT_SHA256:
         raise SystemExit("官方模型权重身份与固定校验值不符。")
     if any(name not in entries for name in SMALL_FILES):
         raise SystemExit("官方模型配置不完整。")
 
     weight = directory / "model.safetensors"
     partial = directory / "model.safetensors.part"
-    needed = 0 if weight.exists() else max(0, WEIGHT_SIZE - (partial.stat().st_size if partial.exists() else 0))
+    needed = (
+        0 if weight.exists() else max(0, WEIGHT_SIZE - (partial.stat().st_size if partial.exists() else 0))
+    )
     if not args.verify_only and shutil.disk_usage(directory).free < needed + 500_000_000:
         raise SystemExit("可用磁盘空间不足，已保留已有数据。")
     for name in SMALL_FILES:
@@ -108,14 +125,34 @@ def main() -> None:
             raise SystemExit("已有下载片段超过官方文件大小，未覆盖。")
         if not partial.exists() or partial.stat().st_size < WEIGHT_SIZE:
             command = [
-                "curl.exe", "--silent", "--show-error", "--fail", "--location", "--retry", "6",
-                "--retry-delay", "2", "--connect-timeout", "30", "--max-time", "3600", "--continue-at", "-",
-                "--output", str(partial), f"https://huggingface.co/{REPO}/resolve/{REVISION}/model.safetensors?download=true",
+                "curl.exe",
+                "--silent",
+                "--show-error",
+                "--fail",
+                "--location",
+                "--retry",
+                "6",
+                "--retry-delay",
+                "2",
+                "--connect-timeout",
+                "30",
+                "--max-time",
+                "3600",
+                "--continue-at",
+                "-",
+                "--output",
+                str(partial),
+                f"https://huggingface.co/{REPO}/resolve/{REVISION}/model.safetensors?download=true",
             ]
             # urllib also sees the Windows system proxy, which curl does not necessarily inherit.
             proxy = getproxies().get("https", "")
             parsed_proxy = urlsplit(proxy)
-            if proxy and parsed_proxy.scheme in ("http", "https") and not parsed_proxy.username and not parsed_proxy.password:
+            if (
+                proxy
+                and parsed_proxy.scheme in ("http", "https")
+                and not parsed_proxy.username
+                and not parsed_proxy.password
+            ):
                 command[1:1] = ["--proxy", proxy]
             process = subprocess.Popen(command)
             while process.poll() is None:
@@ -133,8 +170,11 @@ def main() -> None:
     if not weight.is_file() or weight.stat().st_size != WEIGHT_SIZE or sha256(weight) != WEIGHT_SHA256:
         raise SystemExit("2B 权重不存在或哈希不符。")
     verified = {
-        "repo": REPO, "revision": REVISION,
-        "weights": {weight.name: {"size": WEIGHT_SIZE, "sha256": WEIGHT_SHA256, "mtime_ns": weight.stat().st_mtime_ns}},
+        "repo": REPO,
+        "revision": REVISION,
+        "weights": {
+            weight.name: {"size": WEIGHT_SIZE, "sha256": WEIGHT_SHA256, "mtime_ns": weight.stat().st_mtime_ns}
+        },
     }
     (directory / ".research-agent-verified.json").write_text(
         json.dumps(verified, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

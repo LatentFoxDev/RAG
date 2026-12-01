@@ -33,14 +33,33 @@ def download_ranges(directory, entry, endpoint, *, resolve=()):
         end = min(offset + RANGE_BYTES, entry.size) - 1
         url = f"{endpoint}/{REPO}/resolve/{REVISION}/{entry.rfilename}"
         command = [
-            "curl", "--silent", "--show-error", "--location", "--fail", "--retry", "3",
-            "--connect-timeout", "30", "--max-time", "240", "--range", f"{offset}-{end}",
-            "--output", str(chunk), "--write-out", "%{http_code}", url,
+            "curl",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--fail",
+            "--retry",
+            "3",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "240",
+            "--range",
+            f"{offset}-{end}",
+            "--output",
+            str(chunk),
+            "--write-out",
+            "%{http_code}",
+            url,
         ]
         if resolve:
             command[1:1] = ["--noproxy", "*", *[part for item in resolve for part in ("--resolve", item)]]
         result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)
-        if result.returncode != 0 or result.stdout.strip() != "206" or chunk.stat().st_size != end - offset + 1:
+        if (
+            result.returncode != 0
+            or result.stdout.strip() != "206"
+            or chunk.stat().st_size != end - offset + 1
+        ):
             raise RuntimeError(f"分段下载未完成：{entry.rfilename}，保留已有数据，可重新运行续传。")
         with chunk.open("rb") as source, path.open("ab") as destination:
             shutil.copyfileobj(source, destination, length=8 * 1024 * 1024)
@@ -77,8 +96,12 @@ def main():
     weights = [entry for entry in info.siblings if entry.rfilename.endswith(".safetensors")]
     if not weights or any(entry.size is None or entry.lfs is None for entry in weights):
         raise SystemExit("无法获取模型权重完整性信息，已停止。")
-    needed = sum(max(0, entry.size - (directory / entry.rfilename).stat().st_size)
-                 if (directory / entry.rfilename).exists() else entry.size for entry in weights)
+    needed = sum(
+        max(0, entry.size - (directory / entry.rfilename).stat().st_size)
+        if (directory / entry.rfilename).exists()
+        else entry.size
+        for entry in weights
+    )
     if not args.verify_only and shutil.disk_usage(directory).free < needed + 2_000_000_000:
         raise SystemExit("模型所在磁盘可用空间不足；保留现有文件，可更换目录后重试。")
     if not args.verify_only:
@@ -92,12 +115,21 @@ def main():
         )
         if args.range_endpoint:
             endpoint = urlparse(args.range_endpoint)
-            if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password or (
-                endpoint.query or endpoint.fragment or endpoint.path not in ("", "/")
+            if (
+                endpoint.scheme != "https"
+                or not endpoint.hostname
+                or endpoint.username
+                or endpoint.password
+                or (endpoint.query or endpoint.fragment or endpoint.path not in ("", "/"))
             ):
                 raise SystemExit("分段下载地址必须是无凭据的 HTTPS 站点地址。")
             with ThreadPoolExecutor(max_workers=4) as pool:
-                list(pool.map(lambda entry: download_ranges(directory, entry, args.range_endpoint.rstrip("/")), weights))
+                list(
+                    pool.map(
+                        lambda entry: download_ranges(directory, entry, args.range_endpoint.rstrip("/")),
+                        weights,
+                    )
+                )
     for entry in weights:
         path = directory / entry.rfilename
         digest = hashlib.sha256()
@@ -113,10 +145,18 @@ def main():
         from qwen_checkpoint_compat import ensure_pinned_score_head
 
     ensure_pinned_score_head(directory)
-    verified = {"repo": REPO, "revision": REVISION,
-                "weights": {entry.rfilename: {"size": entry.size, "sha256": entry.lfs.sha256,
-                                             "mtime_ns": (directory / entry.rfilename).stat().st_mtime_ns}
-                            for entry in weights}}
+    verified = {
+        "repo": REPO,
+        "revision": REVISION,
+        "weights": {
+            entry.rfilename: {
+                "size": entry.size,
+                "sha256": entry.lfs.sha256,
+                "mtime_ns": (directory / entry.rfilename).stat().st_mtime_ns,
+            }
+            for entry in weights
+        },
+    }
     (directory / ".research-agent-verified.json").write_text(
         json.dumps(verified, ensure_ascii=False, indent=2), encoding="utf-8"
     )

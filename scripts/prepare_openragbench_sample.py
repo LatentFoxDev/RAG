@@ -24,11 +24,21 @@ def main():
         if digest(raw) != manifest["splits"][split]["sha256"]:
             raise ValueError(f"QASPER {split} 身份不一致")
         excluded.update(base_id(pid) for pid in json.loads(raw))
-    spiqa = json.loads((ROOT / "artifacts/spiqa-domain-subset-20261102-v2/plan.json").read_text(encoding="utf-8"))
+    spiqa = json.loads(
+        (ROOT / "artifacts/spiqa-domain-subset-20261102-v2/plan.json").read_text(encoding="utf-8")
+    )
     excluded.update(base_id(row["paper_id"]) for rows in spiqa.values() for row in rows)
     result = prepare(ROOT / "data/datasets/open-ragbench-63f6b052", args.output, excluded, args.reuse_dir)
-    print(json.dumps({"status": "sample_frozen", "documents": len(result["documents"]),
-                      "queries": result["query_count"]}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {
+                "status": "sample_frozen",
+                "documents": len(result["documents"]),
+                "queries": result["query_count"],
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -31,7 +31,11 @@ def verify(training: Path, evaluation: Path, output: Path, *, tolerance: float =
     ):
         raise ValueError("验证评估不是本轮 BF16 基座和选出的 LoRA 适配器")
     earlier = training / f"validation-epoch{epoch}"
-    before = [json.loads(line) for line in (earlier / "per-query.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    before = [
+        json.loads(line)
+        for line in (earlier / "per-query.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
     summary = json.loads((earlier / "summary.json").read_text(encoding="utf-8"))
     if any(summary[key] != value for key, value in summarize(before).items()):
         raise ValueError("训练期间的验证汇总不一致")
@@ -40,19 +44,30 @@ def verify(training: Path, evaluation: Path, output: Path, *, tolerance: float =
         raise ValueError("保存和重新加载的验证问题不一致")
     differences = []
     for first, second in zip(before, after, strict=True):
-        source = {"question_id": first["question_id"], "paper_id": first["paper_id"],
-                  "reference": first["reference"],
-                  "candidates": [{"figure": name} for name in first["candidate_ids"]]}
-        if (measure(source, first["scores"]) != first
-                or any(first[key] != second[key] for key in ("paper_id", "candidate_ids", "ranking", "reference"))):
+        source = {
+            "question_id": first["question_id"],
+            "paper_id": first["paper_id"],
+            "reference": first["reference"],
+            "candidates": [{"figure": name} for name in first["candidate_ids"]],
+        }
+        if measure(source, first["scores"]) != first or any(
+            first[key] != second[key] for key in ("paper_id", "candidate_ids", "ranking", "reference")
+        ):
             raise ValueError("保存与重载的验证候选或排名不一致")
         differences.extend(abs(a - b) for a, b in zip(first["scores"], second["scores"], strict=True))
     maximum = max(differences, default=0.0)
     if not math.isfinite(maximum) or maximum > tolerance:
         raise ValueError("适配器重载后的逐候选分数未复现")
-    result = {"status": "passed", "epoch": epoch, "questions": len(after), "candidates": len(differences),
-              "maximum_absolute_score_difference": maximum, "tolerance": tolerance,
-              "adapter_sha256": protocol["adapter_sha256"], "precision": "bf16"}
+    result = {
+        "status": "passed",
+        "epoch": epoch,
+        "questions": len(after),
+        "candidates": len(differences),
+        "maximum_absolute_score_difference": maximum,
+        "tolerance": tolerance,
+        "adapter_sha256": protocol["adapter_sha256"],
+        "precision": "bf16",
+    }
     with output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)
     return result

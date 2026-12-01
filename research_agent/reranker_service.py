@@ -43,8 +43,11 @@ def _decode_input(value, *, max_text_chars=MAX_TEXT_CHARS, allow_image=True):
             if len(raw) > MAX_IMAGE_BYTES:
                 raise ValueError("image too large")
             with Image.open(BytesIO(raw)) as image:
-                if (image.format not in ("PNG", "JPEG", "WEBP") or getattr(image, "n_frames", 1) != 1
-                        or image.width * image.height > MAX_IMAGE_PIXELS):
+                if (
+                    image.format not in ("PNG", "JPEG", "WEBP")
+                    or getattr(image, "n_frames", 1) != 1
+                    or image.width * image.height > MAX_IMAGE_PIXELS
+                ):
                     raise ValueError("unsupported image")
                 image.load()
                 result["image"] = image.convert("RGB")
@@ -56,13 +59,23 @@ def _decode_input(value, *, max_text_chars=MAX_TEXT_CHARS, allow_image=True):
 
 
 def make_server(
-    reranker, token: str, port: int = 8894, *, max_documents=MAX_DOCUMENTS,
-    max_text_chars=MAX_TEXT_CHARS, max_body_bytes=MAX_BODY_BYTES, allow_image=True,
+    reranker,
+    token: str,
+    port: int = 8894,
+    *,
+    max_documents=MAX_DOCUMENTS,
+    max_text_chars=MAX_TEXT_CHARS,
+    max_body_bytes=MAX_BODY_BYTES,
+    allow_image=True,
 ):
     """Create a loopback service; the caller owns serve_forever/server_close."""
     if len(token) < 16 or not token.isascii() or any(char.isspace() for char in token):
         raise ValueError("service token must contain at least 16 non-whitespace ASCII characters")
-    if not 1 <= max_documents <= 100 or not 1 <= max_text_chars <= 22001 or not 1 <= max_body_bytes <= MAX_BODY_BYTES:
+    if (
+        not 1 <= max_documents <= 100
+        or not 1 <= max_text_chars <= 22001
+        or not 1 <= max_body_bytes <= MAX_BODY_BYTES
+    ):
         raise ValueError("invalid service limits")
     model_lock = threading.Lock()
 
@@ -110,11 +123,16 @@ def make_server(
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("invalid content type")
                 payload = json.loads(self.rfile.read(length))
-                if (not isinstance(payload, dict) or set(payload) != {"query", "documents"}
-                        or not isinstance(payload["documents"], list)
-                        or not 1 <= len(payload["documents"]) <= max_documents):
+                if (
+                    not isinstance(payload, dict)
+                    or set(payload) != {"query", "documents"}
+                    or not isinstance(payload["documents"], list)
+                    or not 1 <= len(payload["documents"]) <= max_documents
+                ):
                     raise ValueError("invalid payload")
-                query = _decode_input(payload["query"], max_text_chars=max_text_chars, allow_image=allow_image)
+                query = _decode_input(
+                    payload["query"], max_text_chars=max_text_chars, allow_image=allow_image
+                )
                 documents = [
                     _decode_input(item, max_text_chars=max_text_chars, allow_image=allow_image)
                     for item in payload["documents"]
@@ -126,8 +144,8 @@ def make_server(
                 with model_lock:
                     raw_scores = reranker.predict(query, documents)
                 if len(raw_scores) != len(documents) or any(
-                    isinstance(score, bool) or not isinstance(score, (int, float))
-                    or not math.isfinite(score) for score in raw_scores
+                    isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
+                    for score in raw_scores
                 ):
                     raise ValueError("invalid scores")
                 identity = getattr(reranker, "identity", "unknown")
@@ -156,8 +174,11 @@ def main():
     token = os.environ.get("RESEARCH_RERANK_SERVICE_TOKEN", "")
     try:
         server = make_server(
-            QwenVLReranker(args.model_dir, args.device, args.batch_size, args.adapter_dir,
-                           quantization=args.quantization), token, args.port
+            QwenVLReranker(
+                args.model_dir, args.device, args.batch_size, args.adapter_dir, quantization=args.quantization
+            ),
+            token,
+            args.port,
         )
     except (ValueError, OSError, MultimodalRerankerError) as exc:
         parser.exit(2, f"无法启动多模态重排服务：{exc}\n")

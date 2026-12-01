@@ -28,8 +28,9 @@ def load_bf16_lora(model_dir: Path, device: str, *, adapter_dtype: str = "bf16")
     base = model[0].auto_model
     base.config.use_cache = False
     base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    model.add_adapter(LoraConfig(r=8, lora_alpha=16, lora_dropout=0.05,
-                                 target_modules=["q_proj", "v_proj"], bias="none"))
+    model.add_adapter(
+        LoraConfig(r=8, lora_alpha=16, lora_dropout=0.05, target_modules=["q_proj", "v_proj"], bias="none")
+    )
     trainable = [(name, parameter) for name, parameter in model.named_parameters() if parameter.requires_grad]
     if not trainable or any("lora_" not in name for name, _ in trainable):
         raise ValueError("只有新建的 LoRA 参数可以训练")
@@ -67,8 +68,15 @@ def train(args) -> None:
     rows, identity = setup_study(args, rank)
     examples = []
     for row in rows["train"]:
-        examples.extend({"root": args.study, "question": row["question"], "candidate": candidate,
-                         "label": float(index == 0)} for index, candidate in enumerate(row["candidates"]))
+        examples.extend(
+            {
+                "root": args.study,
+                "question": row["question"],
+                "candidate": candidate,
+                "label": float(index == 0),
+            }
+            for index, candidate in enumerate(row["candidates"])
+        )
     if not examples or len(examples) % (world * args.accumulation):
         raise ValueError("样本数不能整除四卡累积批量")
     torch.manual_seed(args.seed)
@@ -76,11 +84,16 @@ def train(args) -> None:
     started = time.perf_counter()
     device = f"cuda:{local}"
     model = load_bf16_lora(args.model, device, adapter_dtype=args.adapter_dtype)
-    wrapped = DistributedDataParallel(model, device_ids=[local], broadcast_buffers=False, find_unused_parameters=False)
+    wrapped = DistributedDataParallel(
+        model, device_ids=[local], broadcast_buffers=False, find_unused_parameters=False
+    )
     previous, count = assert_trainable_synced(model)
     torch.manual_seed(args.seed + rank)
-    optimizer = torch.optim.AdamW((param for param in model.parameters() if param.requires_grad),
-                                  lr=args.learning_rate, weight_decay=0.0)
+    optimizer = torch.optim.AdamW(
+        (param for param in model.parameters() if param.requires_grad),
+        lr=args.learning_rate,
+        weight_decay=0.0,
+    )
     sampler = DistributedSampler(examples, num_replicas=world, rank=rank, shuffle=True, seed=args.seed)
     if rank == 0:
         dtypes = {}
@@ -88,22 +101,38 @@ def train(args) -> None:
             group = "lora" if parameter.requires_grad else "frozen_base"
             key = f"{group}:{parameter.dtype}"
             dtypes[key] = dtypes.get(key, 0) + parameter.numel()
-        write_json(args.output / "protocol.json", {
-            "kind": "qwen3-vl-reranker-spiqa-bf16-base-lora", "input": identity,
-            "base_model": str(args.model.resolve()), "quantized": False,
-            "base_precision": "BF16", "adapter_precision": args.adapter_dtype.upper(),
-            "gradient_checkpointing": "non-reentrant",
-            "lora": {"r": 8, "alpha": 16, "dropout": 0.05, "target_modules": ["q_proj", "v_proj"]},
-            "epochs": args.epochs, "learning_rate": args.learning_rate, "seed": args.seed,
-            "gpu_workers": world, "per_gpu_batch": 1, "gradient_accumulation": args.accumulation,
-            "effective_global_batch": world * args.accumulation, "train_examples": len(examples),
-            "trainable_parameters": count, "parameter_dtypes_and_counts": dtypes,
-            "max_length": MAX_LENGTH, "image_min_pixels": MIN_PIXELS, "image_max_pixels": MAX_PIXELS,
-            "checkpoint_selection": "highest validation annotated NDCG@5; ties prefer earlier epoch; baseline compared separately",
-            "negative_labels": "same-paper non-reference figures are weak, incomplete relevance labels",
-            "versions": model_versions(),
-        })
-    val_rows, baseline = evaluate(model, rows["val"], args.study, device, rank=rank, world=world, modality="both")
+        write_json(
+            args.output / "protocol.json",
+            {
+                "kind": "qwen3-vl-reranker-spiqa-bf16-base-lora",
+                "input": identity,
+                "base_model": str(args.model.resolve()),
+                "quantized": False,
+                "base_precision": "BF16",
+                "adapter_precision": args.adapter_dtype.upper(),
+                "gradient_checkpointing": "non-reentrant",
+                "lora": {"r": 8, "alpha": 16, "dropout": 0.05, "target_modules": ["q_proj", "v_proj"]},
+                "epochs": args.epochs,
+                "learning_rate": args.learning_rate,
+                "seed": args.seed,
+                "gpu_workers": world,
+                "per_gpu_batch": 1,
+                "gradient_accumulation": args.accumulation,
+                "effective_global_batch": world * args.accumulation,
+                "train_examples": len(examples),
+                "trainable_parameters": count,
+                "parameter_dtypes_and_counts": dtypes,
+                "max_length": MAX_LENGTH,
+                "image_min_pixels": MIN_PIXELS,
+                "image_max_pixels": MAX_PIXELS,
+                "checkpoint_selection": "highest validation annotated NDCG@5; ties prefer earlier epoch; baseline compared separately",
+                "negative_labels": "same-paper non-reference figures are weak, incomplete relevance labels",
+                "versions": model_versions(),
+            },
+        )
+    val_rows, baseline = evaluate(
+        model, rows["val"], args.study, device, rank=rank, world=world, modality="both"
+    )
     if rank == 0:
         write_results(args.output / "validation-epoch0", val_rows, baseline)
         print(json.dumps({"epoch": 0, "validation": baseline}), flush=True)
@@ -111,8 +140,16 @@ def train(args) -> None:
     history = []
     for epoch in range(1, args.epochs + 1):
         sampler.set_epoch(epoch)
-        training = train_epoch(wrapped, model, examples, sampler, optimizer, device,
-                               accumulation=args.accumulation, grad_clip=1.0)
+        training = train_epoch(
+            wrapped,
+            model,
+            examples,
+            sampler,
+            optimizer,
+            device,
+            accumulation=args.accumulation,
+            grad_clip=1.0,
+        )
         digest, _ = assert_trainable_synced(model)
         if digest == previous:
             raise RuntimeError("本轮 LoRA 参数没有更新")
@@ -127,8 +164,9 @@ def train(args) -> None:
             if not (checkpoint / "adapter_model.safetensors").is_file():
                 raise ValueError("缺少 LoRA 安全权重")
         barrier()
-        val_rows, val_summary = evaluate(model, rows["val"], args.study, device, rank=rank, world=world,
-                                         modality="both")
+        val_rows, val_summary = evaluate(
+            model, rows["val"], args.study, device, rank=rank, world=world, modality="both"
+        )
         entry = {"epoch": epoch, "train": all_training, "adapter_sha256": digest, "validation": val_summary}
         history.append(entry)
         if rank == 0:
@@ -139,14 +177,28 @@ def train(args) -> None:
     memories = [None] * world
     dist.all_gather_object(memories, torch.cuda.max_memory_allocated(local))
     if rank == 0:
-        report = {"kind": "spiqa_bf16_lora_training", "input": identity, "baseline_validation": baseline,
-                  "history": history, "best_trained_epoch": best["epoch"],
-                  "best_adapter": str((args.output / f"adapter-epoch{best['epoch']}").resolve()),
-                  "bf16_baseline_preferred": best["validation"]["ndcg_at_5"] <= baseline["ndcg_at_5"],
-                  "peak_allocated_bytes_per_gpu": memories, "seconds": round(time.perf_counter() - started, 3)}
+        report = {
+            "kind": "spiqa_bf16_lora_training",
+            "input": identity,
+            "baseline_validation": baseline,
+            "history": history,
+            "best_trained_epoch": best["epoch"],
+            "best_adapter": str((args.output / f"adapter-epoch{best['epoch']}").resolve()),
+            "bf16_baseline_preferred": best["validation"]["ndcg_at_5"] <= baseline["ndcg_at_5"],
+            "peak_allocated_bytes_per_gpu": memories,
+            "seconds": round(time.perf_counter() - started, 3),
+        }
         write_json(args.output / "training_report.json", report)
-        print(json.dumps({"best_trained_epoch": best["epoch"], "best_adapter": report["best_adapter"],
-                          "bf16_baseline_preferred": report["bf16_baseline_preferred"]}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "best_trained_epoch": best["epoch"],
+                    "best_adapter": report["best_adapter"],
+                    "bf16_baseline_preferred": report["bf16_baseline_preferred"],
+                }
+            ),
+            flush=True,
+        )
     barrier()
     shutdown()
 

@@ -75,33 +75,60 @@ def prepare(args):
                 required += 1
                 if item["id"] in score_cache:
                     content = document_content(item, pages[item["id"]])
-                    if hashlib.sha256(content.encode()).hexdigest() != score_cache[item["id"]]["input_text_sha256"]:
+                    if (
+                        hashlib.sha256(content.encode()).hexdigest()
+                        != score_cache[item["id"]]["input_text_sha256"]
+                    ):
                         raise ValueError("Shared page was associated with a different Qwen text input")
                     cached += 1
     qwen_weight = args.qwen / "model.safetensors"
     if digest(qwen_weight) != source_protocol["model_weight_sha256"]:
         raise ValueError("Qwen checkpoint does not match the baseline")
-    inputs = {str(path): digest(path) for path in [args.candidates, args.source / "queries.json",
-              args.source / "pages.json", args.window / "protocol.json", args.window / "image-sha256.json",
-              args.window / "scores-0.jsonl", args.window / "scores-1.jsonl"]}
+    inputs = {
+        str(path): digest(path)
+        for path in [
+            args.candidates,
+            args.source / "queries.json",
+            args.source / "pages.json",
+            args.window / "protocol.json",
+            args.window / "image-sha256.json",
+            args.window / "scores-0.jsonl",
+            args.window / "scores-1.jsonl",
+        ]
+    }
     stat = qwen_weight.stat()
-    protocol = {"purpose": "exploratory same-budget fusion comparison after Qwen",
-                "questions": len(plans), "unique_policy_pair_references": required,
-                "references_covered_by_frozen_40_scores": cached, "input_sha256": inputs,
-                "script_sha256": digest(Path(__file__)), "qwen_weight_sha256": source_protocol["model_weight_sha256"],
-                "qwen_size": stat.st_size, "qwen_mtime_ns": stat.st_mtime_ns,
-                "baseline": "same text/visual RRF top20 -> Qwen -> top20",
-                "policies": {"weighted_visual_2_text_1_top20": "weighted visual=2 text=1 RRF, top20",
-                             "reserve_one_per_route_top20": "at most one single-route page reserved per route, top20",
-                             "mmr_text_jaccard_08_top20": "text-only Jaccard MMR, relevance weight 0.8, top20"},
-                "reuse": "40-window scores reused only for matching query, page and exact text hash; "
-                         "missing page-inputs scored with identical Qwen checkpoint and settings",
-                "preflight": "rescore three cached pairs per worker; require absolute equality tolerance 1e-6",
-                "limitations": ["two previously inspected English textbooks", "methods chosen after seeing data",
-                                "unjudged not necessarily irrelevant", "no answer generation or external holdout",
-                                "reused per-pair timings are not an end-to-end service benchmark"]}
+    protocol = {
+        "purpose": "exploratory same-budget fusion comparison after Qwen",
+        "questions": len(plans),
+        "unique_policy_pair_references": required,
+        "references_covered_by_frozen_40_scores": cached,
+        "input_sha256": inputs,
+        "script_sha256": digest(Path(__file__)),
+        "qwen_weight_sha256": source_protocol["model_weight_sha256"],
+        "qwen_size": stat.st_size,
+        "qwen_mtime_ns": stat.st_mtime_ns,
+        "baseline": "same text/visual RRF top20 -> Qwen -> top20",
+        "policies": {
+            "weighted_visual_2_text_1_top20": "weighted visual=2 text=1 RRF, top20",
+            "reserve_one_per_route_top20": "at most one single-route page reserved per route, top20",
+            "mmr_text_jaccard_08_top20": "text-only Jaccard MMR, relevance weight 0.8, top20",
+        },
+        "reuse": "40-window scores reused only for matching query, page and exact text hash; "
+        "missing page-inputs scored with identical Qwen checkpoint and settings",
+        "preflight": "rescore three cached pairs per worker; require absolute equality tolerance 1e-6",
+        "limitations": [
+            "two previously inspected English textbooks",
+            "methods chosen after seeing data",
+            "unjudged not necessarily irrelevant",
+            "no answer generation or external holdout",
+            "reused per-pair timings are not an end-to-end service benchmark",
+        ],
+    }
     write(args.output / "protocol.json", protocol)
-    print(f"Frozen {len(plans)} plans; {cached}/{required} policy inputs match the existing 40-window cache", flush=True)
+    print(
+        f"Frozen {len(plans)} plans; {cached}/{required} policy inputs match the existing 40-window cache",
+        flush=True,
+    )
 
 
 def verify(args):
@@ -182,21 +209,35 @@ def score(args):
                             raise ValueError("Cached model input differs")
                     else:
                         value, seconds = predict(qid, item)
-                        cache[item["id"]] = {"id": item["id"], "input_text_sha256": text_hash,
-                                             "score": value, "seconds": seconds}
+                        cache[item["id"]] = {
+                            "id": item["id"],
+                            "input_text_sha256": text_hash,
+                            "score": value,
+                            "seconds": seconds,
+                        }
                         newly += 1
-            ranking = {policy: sorted_by_qwen(variants[policy], [cache[item["id"]]["score"]
-                                                                for item in variants[policy]])
-                       for policy in POLICIES}
+            ranking = {
+                policy: sorted_by_qwen(
+                    variants[policy], [cache[item["id"]]["score"] for item in variants[policy]]
+                )
+                for policy in POLICIES
+            }
             ranking["baseline"] = base_scores[qid]["ranking20"]
-            row = {"query_id": qid, "rankings": ranking, "additional_pairs_scored": newly,
-                   "score_details": {key: cache[key] for key in sorted(cache)}}
+            row = {
+                "query_id": qid,
+                "rankings": ranking,
+                "additional_pairs_scored": newly,
+                "score_details": {key: cache[key] for key in sorted(cache)},
+            }
             out.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
             out.flush()
             os.fsync(out.fileno())
             done[qid] = row
             if len(done) % 10 == 0 or len(done) == len(assigned):
-                print(f"Shard {args.shard}: {len(done)}/{len(assigned)}; last additional pairs={newly}", flush=True)
+                print(
+                    f"Shard {args.shard}: {len(done)}/{len(assigned)}; last additional pairs={newly}",
+                    flush=True,
+                )
 
 
 def analyze(args):
@@ -212,21 +253,43 @@ def analyze(args):
     output = []
     for qid in sorted(queries):
         q, r = queries[qid], results[qid]
-        metrics = {name: {f"{key}@{k}": value for k in (1, 5, 10, 20)
-                          for key, value in ranked_metrics(ranking, q["gold"], k).items()}
-                   for name, ranking in r["rankings"].items()}
+        metrics = {
+            name: {
+                f"{key}@{k}": value
+                for k in (1, 5, 10, 20)
+                for key, value in ranked_metrics(ranking, q["gold"], k).items()
+            }
+            for name, ranking in r["rankings"].items()
+        }
         complete = {pid for pid, grade in q["gold"].items() if grade == 2}
-        output.append({"query_id": qid, "metrics": metrics, "source_documents": q["source_documents"],
-                       "complete": {name: bool(set(rank) & complete) if complete else None
-                                    for name, rank in r["rankings"].items()}})
+        output.append(
+            {
+                "query_id": qid,
+                "metrics": metrics,
+                "source_documents": q["source_documents"],
+                "complete": {
+                    name: bool(set(rank) & complete) if complete else None
+                    for name, rank in r["rankings"].items()
+                },
+            }
+        )
     variants = ("baseline", *POLICIES)
     metrics = ("hit@1", "hit@5", "recall@5", "recall@20", "ndcg@5", "ndcg@10", "mrr@10")
-    summary = {"questions": len(output),
-               "metrics": {v: {k: float(np.mean([row["metrics"][v][k] for row in output])) for k in metrics}
-                           for v in variants}, "complete_grade2": {}, "differences": {},
-               "limitations": ["post-hoc previously inspected two-book corpus; illustrative policies",
-                               "question bootstrap conditional on these two books", "unjudged pages unknown",
-                               "no final answer generation; no generalization or deployment claim"]}
+    summary = {
+        "questions": len(output),
+        "metrics": {
+            v: {k: float(np.mean([row["metrics"][v][k] for row in output])) for k in metrics}
+            for v in variants
+        },
+        "complete_grade2": {},
+        "differences": {},
+        "limitations": [
+            "post-hoc previously inspected two-book corpus; illustrative policies",
+            "question bootstrap conditional on these two books",
+            "unjudged pages unknown",
+            "no final answer generation; no generalization or deployment claim",
+        ],
+    }
     rng = np.random.default_rng(20261105)
     for v in variants:
         complete = [r["complete"][v] for r in output if r["complete"][v] is not None]
@@ -236,10 +299,13 @@ def analyze(args):
         for key in ("ndcg@5", "recall@20", "hit@5"):
             delta = np.array([r["metrics"][v][key] - r["metrics"]["baseline"][key] for r in output])
             samples = np.mean(delta[rng.integers(0, len(delta), size=(10000, len(delta)))], axis=1)
-            summary["differences"][v][key] = {"mean": float(delta.mean()),
+            summary["differences"][v][key] = {
+                "mean": float(delta.mean()),
                 "conditional_question_bootstrap_95": [float(x) for x in np.percentile(samples, (2.5, 97.5))],
-                "improved": int((delta > 0).sum()), "unchanged": int((delta == 0).sum()),
-                "worsened": int((delta < 0).sum())}
+                "improved": int((delta > 0).sum()),
+                "unchanged": int((delta == 0).sum()),
+                "worsened": int((delta < 0).sum()),
+            }
     write(args.output / "per-query-metrics.json", output)
     write(args.output / "summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

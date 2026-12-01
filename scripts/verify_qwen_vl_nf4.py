@@ -17,8 +17,13 @@ def verify(directory: Path, *, refresh_timestamps: bool = False) -> int:
     index = json.loads((directory / "model.safetensors.index.json").read_text(encoding="utf-8"))
     weights = record.get("weights")
     mapping = index.get("weight_map")
-    if (record.get("quantization") != "bitsandbytes-nf4-double" or not isinstance(weights, dict)
-            or not isinstance(mapping, dict) or not weights or set(weights) != set(mapping.values())):
+    if (
+        record.get("quantization") != "bitsandbytes-nf4-double"
+        or not isinstance(weights, dict)
+        or not isinstance(mapping, dict)
+        or not weights
+        or set(weights) != set(mapping.values())
+    ):
         raise ValueError("量化记录与模型分片索引不一致。")
     timestamps = {}
     for name, metadata in weights.items():

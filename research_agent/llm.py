@@ -75,9 +75,12 @@ class ModelClient:
                     raise ModelError("视觉证据图片格式或编号无效。")
                 parts.append(dict(type="text", text=f"以下图片是证据 {source_id} 的 PDF 原页。"))
                 encoded = base64.b64encode(image).decode("ascii")
-                parts.append(dict(type="image_url", image_url={
-                    "url": "data:image/png;base64," + encoded, "detail": "high"
-                }))
+                parts.append(
+                    dict(
+                        type="image_url",
+                        image_url={"url": "data:image/png;base64," + encoded, "detail": "high"},
+                    )
+                )
             user_content = parts
         messages = [
             dict(role="system", content=instructions),

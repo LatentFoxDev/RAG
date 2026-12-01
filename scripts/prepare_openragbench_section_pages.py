@@ -26,12 +26,12 @@ def shingles(text, width=8):
     terms = tokens(text)
     result = set()
     for i in range(max(0, len(terms) - width + 1)):
-        span = terms[i:i + width]
+        span = terms[i : i + width]
         # A pilot mapping showed bibliography strings such as "2022 et al"
         # repeating on otherwise unrelated pages. Do not use them as anchors.
         if any(re.fullmatch(r"(?:19|20)\d{2}", item) for item in span):
             continue
-        if any(span[j:j + 2] == ["et", "al"] for j in range(len(span) - 1)):
+        if any(span[j : j + 2] == ["et", "al"] for j in range(len(span) - 1)):
             continue
         result.add(tuple(span))
     return result
@@ -48,13 +48,20 @@ def main():
     target = output / args.target_name
     target.mkdir(exist_ok=False)
     (target / "corpus").mkdir()
-    plan = {"post_hoc": True, "does_not_read_rankings": True, "revision": REVISION,
+    plan = {
+        "post_hoc": True,
+        "does_not_read_rankings": True,
+        "revision": REVISION,
         "sample_sha256": hashlib.sha256((output / "sample.json").read_bytes()).hexdigest(),
         "method": "NFKC + casefold + Unicode word tokens; exclude shingles containing a 19xx/20xx year or et al; flag a page if it shares at least 3 other distinct contiguous 8-word shingles with its labelled section text",
-        "limitations": ["section pages are weak labels, not exact answer evidence or figure positions",
+        "limitations": [
+            "section pages are weak labels, not exact answer evidence or figure positions",
             "missed mappings, shared text and PDF extraction differences are possible",
-            "unmatched pages cannot be assumed irrelevant", "the mapping analysis was added after the document-level experiment began",
-            "v2 removes year/et al citation shingles after the initial map produced a false positive on a repeated bibliography"]}
+            "unmatched pages cannot be assumed irrelevant",
+            "the mapping analysis was added after the document-level experiment began",
+            "v2 removes year/et al citation shingles after the initial map produced a false positive on a repeated bibliography",
+        ],
+    }
     (target / "mapping-plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
     with urllib.request.urlopen(TREE, timeout=60) as response:
         tree = json.load(response)
@@ -78,31 +85,52 @@ def main():
             raise ValueError("Source section file does not match pinned repository")
         corpora[paper] = json.loads(raw)
         (target / "corpus" / name).write_bytes(raw)
-        input_files[name] = {"bytes": len(raw), "git_blob_sha1": git_hash, "sha256": hashlib.sha256(raw).hexdigest()}
+        input_files[name] = {
+            "bytes": len(raw),
+            "git_blob_sha1": git_hash,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
         print("downloaded section file", paper, flush=True)
     (target / "manifest.json").write_text(json.dumps(input_files, indent=2), encoding="utf-8")
     db = sqlite3.connect(output / "isolated-workbench/research.sqlite")
     mappings = []
     for query in sample["queries"]:
         paper = query["document_id"]
-        sections = [section for section in corpora[paper]["sections"] if section["section_id"] == query["section_id"]]
+        sections = [
+            section for section in corpora[paper]["sections"] if section["section_id"] == query["section_id"]
+        ]
         if len(sections) != 1:
             raise ValueError("Question section is missing or ambiguous")
         section = sections[0]
         section_text = section.get("text") or ""
         section_shingles = shingles(section_text)
-        pages = db.execute("SELECT page_number,text FROM pdf_pages WHERE project_id=? AND document_id=? ORDER BY page_number",
-                           (setup["project_id"], setup["document_ids"][paper])).fetchall()
-        overlaps = [{"page": n, "shared_distinct_8grams": len(section_shingles & shingles(text))} for n, text in pages]
+        pages = db.execute(
+            "SELECT page_number,text FROM pdf_pages WHERE project_id=? AND document_id=? ORDER BY page_number",
+            (setup["project_id"], setup["document_ids"][paper]),
+        ).fetchall()
+        overlaps = [
+            {"page": n, "shared_distinct_8grams": len(section_shingles & shingles(text))} for n, text in pages
+        ]
         matched = [row["page"] for row in overlaps if row["shared_distinct_8grams"] >= 3]
-        mappings.append({"query_id": query["query_id"], "paper_id": paper, "source": query["source"],
-                         "section_id": query["section_id"], "section_text_chars": len(section_text),
-                         "section_image_count": len(section.get("images") or {}),
-                         "section_table_count": len(section.get("tables") or {}),
-                         "matched_pages": matched, "overlaps": overlaps})
+        mappings.append(
+            {
+                "query_id": query["query_id"],
+                "paper_id": paper,
+                "source": query["source"],
+                "section_id": query["section_id"],
+                "section_text_chars": len(section_text),
+                "section_image_count": len(section.get("images") or {}),
+                "section_table_count": len(section.get("tables") or {}),
+                "matched_pages": matched,
+                "overlaps": overlaps,
+            }
+        )
     db.close()
-    report = {"queries": len(mappings), "mapped_questions": sum(bool(row["matched_pages"]) for row in mappings),
-              "mappings": mappings}
+    report = {
+        "queries": len(mappings),
+        "mapped_questions": sum(bool(row["matched_pages"]) for row in mappings),
+        "mappings": mappings,
+    }
     with (target / "page-mappings.json").open("x", encoding="utf-8") as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2)
     print(json.dumps({k: v for k, v in report.items() if k != "mappings"}), flush=True)

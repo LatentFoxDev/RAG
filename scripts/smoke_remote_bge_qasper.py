@@ -24,7 +24,8 @@ def main():
     parser.add_argument("--tolerance", type=float, default=0.005)
     args = parser.parse_args()
     reference = find_row(
-        ROOT / "artifacts/qasper-study-results-20261102-v1/qasper-domain-heldout-v1/eval-random/per-query.jsonl",
+        ROOT
+        / "artifacts/qasper-study-results-20261102-v1/qasper-domain-heldout-v1/eval-random/per-query.jsonl",
         lambda row: row["query_id"] == QUERY_ID,
     )
     bundle = ROOT / "artifacts/qasper-diagnostic-train-20261101-v1"
@@ -36,14 +37,25 @@ def main():
     if set(rows) != set(expected):
         raise ValueError("缺少 QASPER 固定原始片段")
     chunks = [rows[reference["candidate_ids"][i]] for i in indices]
-    ranked = rerank_remote(question, chunks, args.url, args.token_file.read_text(encoding="utf-8").strip(), len(chunks))
+    ranked = rerank_remote(
+        question, chunks, args.url, args.token_file.read_text(encoding="utf-8").strip(), len(chunks)
+    )
     actual = {row["id"]: row["neural_score"] for row in ranked}
     error = max(abs(actual[cid] - score) for cid, score in expected.items())
     if error > args.tolerance:
         raise ValueError(f"远程重排与历史实验原始分数不一致：max_abs_error={error:.6f}")
-    print(json.dumps({"status": "passed", "pairs": len(chunks), "max_abs_error": error,
-                      "model": ranked[0]["neural_model"], "note": "固定候选推理一致性，不代表整体检索效果。"},
-                     ensure_ascii=False))
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "pairs": len(chunks),
+                "max_abs_error": error,
+                "model": ranked[0]["neural_model"],
+                "note": "固定候选推理一致性，不代表整体检索效果。",
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 if __name__ == "__main__":

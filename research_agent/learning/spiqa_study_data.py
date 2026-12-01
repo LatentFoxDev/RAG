@@ -26,7 +26,10 @@ def load_study(root: Path, qasper: Path, *, verify_images: bool = True) -> tuple
     if protocol["dataset"] != f"google/spiqa@{REVISION}" or set(rows) != {"train", "val", "test"}:
         raise ValueError("未知的 SPIQA 实验版本或划分")
     qasper_sets = {
-        split: {canonical_paper(paper) for paper in json.loads((qasper / f"qasper-{split}-v0.3.json").read_text(encoding="utf-8"))}
+        split: {
+            canonical_paper(paper)
+            for paper in json.loads((qasper / f"qasper-{split}-v0.3.json").read_text(encoding="utf-8"))
+        }
         for split in ("train", "dev", "test")
     }
     papers, ids, used_images = {}, set(), set()
@@ -36,20 +39,28 @@ def load_study(root: Path, qasper: Path, *, verify_images: bool = True) -> tuple
         papers[split] = set()
         candidate_hits = 0
         for row in items:
-            expected = hashlib.sha256(f"{row['paper_id']}\0{row['question']}\0{row['reference']}".encode("utf-8")).hexdigest()
+            expected = hashlib.sha256(
+                f"{row['paper_id']}\0{row['question']}\0{row['reference']}".encode("utf-8")
+            ).hexdigest()
             if row["question_id"] != expected or expected in ids:
                 raise ValueError("SPIQA 问题重复或内容发生变化")
             ids.add(expected)
             paper = canonical_paper(row["paper_id"])
             papers[split].add(paper)
-            if (split == "train" and paper in qasper_sets["dev"] | qasper_sets["test"]
-                    or split != "train" and paper in set().union(*qasper_sets.values())):
+            if (
+                split == "train"
+                and paper in qasper_sets["dev"] | qasper_sets["test"]
+                or split != "train"
+                and paper in set().union(*qasper_sets.values())
+            ):
                 raise ValueError("SPIQA 与 QASPER 保护论文重叠")
             candidates = row["candidates"]
             names = [item["figure"] for item in candidates]
             if len(set(names)) != len(names) or len(names) < 1:
                 raise ValueError("SPIQA 候选图片重复或为空")
-            if split == "train" and (len(names) != 2 or names[0] != row["reference"] or names[1] == row["reference"]):
+            if split == "train" and (
+                len(names) != 2 or names[0] != row["reference"] or names[1] == row["reference"]
+            ):
                 raise ValueError("SPIQA 训练正负候选不符合协议")
             if split != "train" and len(names) > protocol["sampling"]["eval_max_candidates"]:
                 raise ValueError("SPIQA 评估候选超出预设上限")
@@ -57,7 +68,11 @@ def load_study(root: Path, qasper: Path, *, verify_images: bool = True) -> tuple
             for item in candidates:
                 relative = item["image"]
                 path = (root / relative).resolve(strict=True)
-                if not path.is_relative_to(root / "images") or not path.is_file() or relative not in checksums:
+                if (
+                    not path.is_relative_to(root / "images")
+                    or not path.is_file()
+                    or relative not in checksums
+                ):
                     raise ValueError("SPIQA 图片不在本实验目录或缺少哈希")
                 used_images.add(relative)
         if split != "train" and candidate_hits != protocol["candidate_hit"][split]:
@@ -74,5 +89,6 @@ def load_study(root: Path, qasper: Path, *, verify_images: bool = True) -> tuple
         "plan_sha256": sha256_file(root / "plan.json"),
         "protocol_sha256": sha256_file(root / "protocol.json"),
         "image_manifest_sha256": sha256_file(root / "image_sha256.json"),
-        "images": len(used_images), "image_hashes_verified": verify_images,
+        "images": len(used_images),
+        "image_hashes_verified": verify_images,
     }

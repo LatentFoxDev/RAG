@@ -39,29 +39,53 @@ class AnswerModel:
                 self.started.set()
                 assert await asyncio.to_thread(self.finish.wait, 8)
             source = payload["sources"][0]
-            return schema.model_validate({
-                "status": "answerable",
-                "claims": [{"text": "两端的信息较易被利用。", "references": [{
-                    "source_id": source["source_id"],
-                    "quote": "" if source["kind"] == "page_image" else source["text"][:40],
-                }]}],
-            })
-        return schema.model_validate({"verdicts": [
-            {"claim_index": i, "status": "supported", "reason": "测试引用支持该句。"}
-            for i in range(len(payload["answer_claims"]))
-        ]})
+            return schema.model_validate(
+                {
+                    "status": "answerable",
+                    "claims": [
+                        {
+                            "text": "两端的信息较易被利用。",
+                            "references": [
+                                {
+                                    "source_id": source["source_id"],
+                                    "quote": "" if source["kind"] == "page_image" else source["text"][:40],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        return schema.model_validate(
+            {
+                "verdicts": [
+                    {"claim_index": i, "status": "supported", "reason": "测试引用支持该句。"}
+                    for i in range(len(payload["answer_claims"]))
+                ]
+            }
+        )
 
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     async def first_round(query, first_results, retrieve_round, model, limit):
-        return {"results": first_results[:limit], "trace": {
-            "status": "completed", "stop_reason": "model_judged_covered", "rounds": [], "aspects": [],
-        }}
+        return {
+            "results": first_results[:limit],
+            "trace": {
+                "status": "completed",
+                "stop_reason": "model_judged_covered",
+                "rounds": [],
+                "aspects": [],
+            },
+        }
 
     monkeypatch.setattr("research_agent.multi_round_retrieval.multi_round_search", first_round)
-    settings = Settings(_env_file=None, data_dir=tmp_path, model_name="fixture",
-                        model_api_key=SecretStr("fixture-only"), model_base_url="https://model.example/v1")
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        model_name="fixture",
+        model_api_key=SecretStr("fixture-only"),
+        model_base_url="https://model.example/v1",
+    )
     model = AnswerModel()
     app = create_app(settings, model)
     with TestClient(app) as client:
@@ -115,9 +139,17 @@ def test_snapshot_is_project_scoped_and_does_not_accept_client_sources(workspace
     other = client.post("/api/projects", json={"title": "其他", "question": "隔离"}).json()["id"]
     assert answer(client, other, sid).status_code == 404
     assert answer(client, pid, "0" * 32).status_code == 404
-    assert client.post(f"/api/projects/{pid}/answer-from-retrieval", json={
-        "snapshot_id": sid, "question": "different question", "sources": [{"text": "invented"}],
-    }).status_code == 422
+    assert (
+        client.post(
+            f"/api/projects/{pid}/answer-from-retrieval",
+            json={
+                "snapshot_id": sid,
+                "question": "different question",
+                "sources": [{"text": "invented"}],
+            },
+        ).status_code
+        == 422
+    )
     assert not model.calls
 
 
@@ -137,9 +169,14 @@ def test_stale_sources_and_expired_snapshots_fail_before_model_call(workspace, c
     elif change == "new_document":
         client.post(f"/api/projects/{pid}/documents", json={"title": "new", "content": "new evidence"})
     else:
-        store.update(pid, "retrieval_snapshot", sid, {
-            "expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
-        })
+        store.update(
+            pid,
+            "retrieval_snapshot",
+            sid,
+            {
+                "expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+            },
+        )
     response = answer(client, pid, sid)
     assert response.status_code == 409, response.text
     assert not model.calls
@@ -220,7 +257,9 @@ def test_document_change_during_retrieval_cannot_produce_a_snapshot(workspace, m
 @pytest.mark.parametrize("question,results", [("", ["placeholder"]), ("question", [])])
 def test_no_question_or_no_evidence_does_not_invoke_model(workspace, question, results):
     client, app, pid, doc, model = workspace
-    snapshot = create_snapshot(app.state.store, pid, question, results, {}, corpus_revision(app.state.store, pid))
+    snapshot = create_snapshot(
+        app.state.store, pid, question, results, {}, corpus_revision(app.state.store, pid)
+    )
     assert answer(client, pid, snapshot["id"]).status_code == 422
     assert not model.calls
 
@@ -255,12 +294,27 @@ def test_saved_pdf_candidates_bind_real_page_or_text_without_retrieval(workspace
     canvas.drawString(10, 200, "This page contains original evidence.")
     canvas.showPage()
     canvas.save()
-    uploaded = client.post(f"/api/projects/{pid}/documents/upload", files={
-        "file": ("paper.pdf", buffer.getvalue(), "application/pdf"),
-    }).json()
-    sid = create_snapshot(app.state.store, pid, "What is on the page?", [{
-        "id": f"{uploaded['id']}:p1", "kind": "page", "document_id": uploaded["id"], "page_number": 1,
-    }], {}, corpus_revision(app.state.store, pid))["id"]
+    uploaded = client.post(
+        f"/api/projects/{pid}/documents/upload",
+        files={
+            "file": ("paper.pdf", buffer.getvalue(), "application/pdf"),
+        },
+    ).json()
+    sid = create_snapshot(
+        app.state.store,
+        pid,
+        "What is on the page?",
+        [
+            {
+                "id": f"{uploaded['id']}:p1",
+                "kind": "page",
+                "document_id": uploaded["id"],
+                "page_number": 1,
+            }
+        ],
+        {},
+        corpus_revision(app.state.store, pid),
+    )["id"]
     if vision:
         app.state.settings.model_base_url = "https://api.deepseek.com/v1"
         app.state.settings.model_name = "deepseek-flash"

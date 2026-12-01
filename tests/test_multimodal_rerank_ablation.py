@@ -29,14 +29,40 @@ def test_visual_reranking_preserves_the_unscored_tail_and_tie_order():
 
 
 def test_fusion_only_combines_matching_pages_and_keeps_one_vote_per_route():
-    pages = [{"id": f"doc:p{i}", "document_id": "doc", "page_number": i,
-              "title": "paper", "locator": f"第 {i} 页", "text": "page"} for i in (1, 2, 3)]
-    chunks = [{"id": "c1", "document_id": "doc", "title": "paper", "text": "first",
-               "locator": "第 1 页 · 字符 1–5"},
-              {"id": "c2", "document_id": "doc", "title": "paper", "text": "second",
-               "locator": "第 1 页 · 字符 6–11"},
-              {"id": "c3", "document_id": "doc", "title": "paper", "text": "other",
-               "locator": "第 2 页 · 字符 1–5"}]
+    pages = [
+        {
+            "id": f"doc:p{i}",
+            "document_id": "doc",
+            "page_number": i,
+            "title": "paper",
+            "locator": f"第 {i} 页",
+            "text": "page",
+        }
+        for i in (1, 2, 3)
+    ]
+    chunks = [
+        {
+            "id": "c1",
+            "document_id": "doc",
+            "title": "paper",
+            "text": "first",
+            "locator": "第 1 页 · 字符 1–5",
+        },
+        {
+            "id": "c2",
+            "document_id": "doc",
+            "title": "paper",
+            "text": "second",
+            "locator": "第 1 页 · 字符 6–11",
+        },
+        {
+            "id": "c3",
+            "document_id": "doc",
+            "title": "paper",
+            "text": "other",
+            "locator": "第 2 页 · 字符 1–5",
+        },
+    ]
     result = combine(chunks, pages, [{"id": "doc:p1"}, {"id": "doc:p3"}])
     assert [row["id"] for row in result] == ["doc:p1", "doc:p2", "doc:p3"]
     assert result[0]["ranks"] == {"text": 1, "visual": 1}

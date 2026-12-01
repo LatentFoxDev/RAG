@@ -26,9 +26,14 @@ def page_metrics(items, document_id, relevant_pages, ks=(5, 8, 10, 20)):
         hits = sum(selected)
         dcg = sum(value / math.log2(rank + 2) for rank, value in enumerate(selected))
         ideal = sum(1 / math.log2(rank + 2) for rank in range(min(k, len(relevant_pages))))
-        scores.update({f"hit@{k}": int(bool(hits)), f"recall@{k}": hits / len(relevant_pages),
-                       f"mrr@{k}": next((1 / (rank + 1) for rank, value in enumerate(selected) if value), 0),
-                       f"ndcg@{k}": dcg / ideal})
+        scores.update(
+            {
+                f"hit@{k}": int(bool(hits)),
+                f"recall@{k}": hits / len(relevant_pages),
+                f"mrr@{k}": next((1 / (rank + 1) for rank, value in enumerate(selected) if value), 0),
+                f"ndcg@{k}": dcg / ideal,
+            }
+        )
     return scores
 
 
@@ -45,8 +50,13 @@ def evaluate(output: Path):
         entry = pages_by_qid[qid]
         if entry["paper_id"] != query["document_id"]:
             raise ValueError("Mapped paper and sample differ")
-        row = {"query_id": qid, "paper_id": query["document_id"], "group": query["group"],
-               "source": query["source"], "mapped_pages": entry["matched_pages"]}
+        row = {
+            "query_id": qid,
+            "paper_id": query["document_id"],
+            "group": query["group"],
+            "source": query["source"],
+            "mapped_pages": entry["matched_pages"],
+        }
         path = output / "unified-results" / (qid + ".json")
         if not path.exists():
             rows.append(row)
@@ -60,9 +70,14 @@ def evaluate(output: Path):
             doc = setup["document_ids"][query["document_id"]]
             row["actual"] = page_metrics(items, doc, relevant)
             ranks = [item.get("retrieval_rank") for item in items]
-            if (body.get("trace", {}).get("multimodal_rerank", {}).get("status") == "completed" and
-                    all(type(rank) is int for rank in ranks) and sorted(ranks) == list(range(1, len(items) + 1))):
-                row["before_qwen"] = page_metrics(sorted(items, key=lambda x: x["retrieval_rank"]), doc, relevant)
+            if (
+                body.get("trace", {}).get("multimodal_rerank", {}).get("status") == "completed"
+                and all(type(rank) is int for rank in ranks)
+                and sorted(ranks) == list(range(1, len(items) + 1))
+            ):
+                row["before_qwen"] = page_metrics(
+                    sorted(items, key=lambda x: x["retrieval_rank"]), doc, relevant
+                )
                 row["after_qwen"] = row["actual"]
         rows.append(row)
     summaries = {}
@@ -76,10 +91,17 @@ def evaluate(output: Path):
                 item[metric] = sum(row[metric] for row in values) / len(values) if values else None
             item["hit@8_count"] = sum(row["hit@8"] for row in values)
             summaries[group][name] = item
-    return {"planned_questions": len(rows), "mapped_questions": sum(bool(r["mapped_pages"]) for r in rows),
-            "completed_questions": sum("status_code" in r for r in rows), "summaries": summaries,
-            "paired_delta_ndcg10": paper_cluster_difference(rows, "before_qwen", "after_qwen", "ndcg@10"),
-            "limitations": ["post-hoc automatic text matching is not a human page/evidence annotation",
-                "pages sharing section text may reflect quotations/repetition rather than the section's location",
-                "image or table may be on an unmatched page; no visual region labels",
-                "the source question/reference labels are synthetic and incomplete"], "per_query": rows}
+    return {
+        "planned_questions": len(rows),
+        "mapped_questions": sum(bool(r["mapped_pages"]) for r in rows),
+        "completed_questions": sum("status_code" in r for r in rows),
+        "summaries": summaries,
+        "paired_delta_ndcg10": paper_cluster_difference(rows, "before_qwen", "after_qwen", "ndcg@10"),
+        "limitations": [
+            "post-hoc automatic text matching is not a human page/evidence annotation",
+            "pages sharing section text may reflect quotations/repetition rather than the section's location",
+            "image or table may be on an unmatched page; no visual region labels",
+            "the source question/reference labels are synthetic and incomplete",
+        ],
+        "per_query": rows,
+    }

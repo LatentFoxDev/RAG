@@ -92,7 +92,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             if app.state.visual_encoder is None:
                 from .visual_encoder import VisualEncoder
 
-                device = settings.visual_device if settings.image_visual_device == "inherit" else settings.image_visual_device
+                device = (
+                    settings.visual_device
+                    if settings.image_visual_device == "inherit"
+                    else settings.image_visual_device
+                )
                 app.state.visual_encoder = VisualEncoder(settings.visual_model_dir, device)
         return app.state.visual_encoder
 
@@ -119,7 +123,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
                 if settings.multimodal_reranker_url:
                     app.state.multimodal_reranker = RemoteQwenVLReranker(
-                        settings.multimodal_reranker_url, settings.multimodal_reranker_token.get_secret_value()
+                        settings.multimodal_reranker_url,
+                        settings.multimodal_reranker_token.get_secret_value(),
                     )
                 else:
                     app.state.multimodal_reranker = QwenVLReranker(
@@ -138,7 +143,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
     def deepseek_vision_enabled():
         endpoint = urlparse(settings.model_base_url)
         return bool(
-            settings.model_configured and endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com"
+            settings.model_configured
+            and endpoint.scheme == "https"
+            and endpoint.hostname == "api.deepseek.com"
             and settings.visual_answer_model_name == "deepseek-flash"
         )
 
@@ -248,7 +255,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             ranker_error=ranker_error,
             cross_encoder_configured=bool(settings.cross_encoder_url or settings.cross_encoder_path),
             cross_encoder_remote=bool(settings.cross_encoder_url),
-            multimodal_reranker_configured=bool(settings.multimodal_reranker_url or settings.multimodal_reranker_path),
+            multimodal_reranker_configured=bool(
+                settings.multimodal_reranker_url or settings.multimodal_reranker_path
+            ),
             multimodal_reranker_remote=bool(settings.multimodal_reranker_url),
             api_token_required=bool(settings.api_token.get_secret_value()),
             capabilities=dict(
@@ -423,9 +432,13 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         text_rerank_configured = bool(settings.cross_encoder_url or settings.cross_encoder_path)
         text_rerank_unavailable = False
         reranker_configured = bool(
-            settings.multimodal_reranker_url or settings.multimodal_reranker_path or app.state.multimodal_reranker
+            settings.multimodal_reranker_url
+            or settings.multimodal_reranker_path
+            or app.state.multimodal_reranker
         )
-        candidate_limit = max(data.limit, settings.multimodal_reranker_candidates) if reranker_configured else data.limit
+        candidate_limit = (
+            max(data.limit, settings.multimodal_reranker_candidates) if reranker_configured else data.limit
+        )
 
         async def retrieve_round(current_query, *, include_image=False):
             nonlocal visual_used, image_used, visual_index_ready, text_rerank_unavailable
@@ -433,7 +446,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 if not current_query:
                     text_chunks = []
                 elif text_rerank_unavailable:
-                    text_chunks = await engine.retrieve(pid, current_query, CANDIDATE_LIMIT, skip_cross_encoder=True)
+                    text_chunks = await engine.retrieve(
+                        pid, current_query, CANDIDATE_LIMIT, skip_cross_encoder=True
+                    )
                 else:
                     text_chunks = await engine.retrieve(pid, current_query, CANDIDATE_LIMIT)
             except NeuralRankerError:
@@ -442,16 +457,24 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     raise
                 text_rerank_unavailable = True
                 warnings.append("文字重排服务不可用，本次保留文字召回排序并继续检索；未执行 BGE 重排。")
-                text_chunks = await engine.retrieve(pid, current_query, CANDIDATE_LIMIT, skip_cross_encoder=True)
+                text_chunks = await engine.retrieve(
+                    pid, current_query, CANDIDATE_LIMIT, skip_cross_encoder=True
+                )
             if current_query and text_rerank_configured and not text_rerank_unavailable:
                 verified = bool(text_chunks) and all(
                     "neural_score" in chunk and "neural_model" in chunk for chunk in text_chunks
                 )
-                text_rerank_rounds.append({
-                    "status": "completed" if verified else "no_candidates" if not text_chunks else "unverified",
-                    "candidates": len(text_chunks),
-                    "model": text_chunks[0].get("neural_model") if verified else None,
-                })
+                text_rerank_rounds.append(
+                    {
+                        "status": "completed"
+                        if verified
+                        else "no_candidates"
+                        if not text_chunks
+                        else "unverified",
+                        "candidates": len(text_chunks),
+                        "model": text_chunks[0].get("neural_model") if verified else None,
+                    }
+                )
             visual_results, image_results = [], []
 
             def visual_search():
@@ -461,7 +484,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 query_vector = encoder.encode_query(current_query)
                 if not visual_index_ready:
                     for document_id in document_ids:
-                        indexed_now["visual"] += index_late_document(store, pid, document_id, encoder)["indexed_now"]
+                        indexed_now["visual"] += index_late_document(store, pid, document_id, encoder)[
+                            "indexed_now"
+                        ]
                     visual_index_ready = True
                 return search_late_pages(
                     store, pid, current_query, CANDIDATE_LIMIT, encoder, query_vector=query_vector
@@ -503,7 +528,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
         first_results = await guarded_round(query, include_image=True)
         if query and (pages or has_chunks) and settings.model_configured:
-            outcome = await multi_round_search(query, first_results, guarded_round, model, limit=candidate_limit)
+            outcome = await multi_round_search(
+                query, first_results, guarded_round, model, limit=candidate_limit
+            )
             results, multi_trace = outcome["results"], outcome["trace"]
             if multi_trace["stop_reason"] == "model_error":
                 warnings.append("补检控制模型调用或输出校验未完成，已保留成功的检索轮次；不能视为证据充分。")
@@ -513,23 +540,45 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 warnings.append("补充检索未完成，已保留之前成功的结果；不能视为证据充分。")
         else:
             results = first_results[:candidate_limit]
-            reason = "image_only" if not query else "empty_corpus" if not pages and not has_chunks else "model_unavailable"
+            reason = (
+                "image_only"
+                if not query
+                else "empty_corpus"
+                if not pages and not has_chunks
+                else "model_unavailable"
+            )
             multi_trace = {
                 "status": "not_run",
                 "stop_reason": reason,
                 "model_attempts": 0,
                 "model_tokens": None,
                 "aspects": [],
-                "rounds": [{"round": 1, "query": query, "gap": None, "candidates": len(first_results), "new_top20": None}],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "query": query,
+                        "gap": None,
+                        "candidates": len(first_results),
+                        "new_top20": None,
+                    }
+                ],
             }
             if reason == "model_unavailable":
                 warnings.append("主模型未配置，本次仅完成首轮检索，未执行多轮补检。")
         rerank_trace = {"status": "not_run", "reason": "not_configured", "candidates": 0}
         if reranker_configured and results:
             try:
+
                 def run_reranker():
                     return rerank_candidates(
-                        store, pid, query, query_image, results, pages, get_multimodal_reranker(), limit=data.limit
+                        store,
+                        pid,
+                        query,
+                        query_image,
+                        results,
+                        pages,
+                        get_multimodal_reranker(),
+                        limit=data.limit,
                     )
 
                 async with unified_lock:
@@ -537,11 +586,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             except (MultimodalRerankerError, ValueError, OSError) as exc:
                 warnings.append(f"多模态重排未完成：{exc} 已保留原检索排序。")
                 rerank_trace = {"status": "failed", "reason": "rerank_failed", "candidates": len(results)}
-                results = results[:data.limit]
+                results = results[: data.limit]
             except Exception:
                 warnings.append("多模态重排未完成，请检查模型和设备；已保留原检索排序。")
                 rerank_trace = {"status": "failed", "reason": "rerank_failed", "candidates": len(results)}
-                results = results[:data.limit]
+                results = results[: data.limit]
         elif reranker_configured:
             rerank_trace = {"status": "not_run", "reason": "no_candidates", "candidates": 0}
         retrieval = {
@@ -556,13 +605,21 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 "warnings": list(dict.fromkeys(warnings)),
                 "text_rerank": {
                     "status": (
-                        "not_run" if not text_rerank_rounds
-                        else "failed" if any(row["status"] == "failed" for row in text_rerank_rounds)
-                        else "unverified" if any(row["status"] == "unverified" for row in text_rerank_rounds)
-                        else "completed" if any(row["status"] == "completed" for row in text_rerank_rounds)
+                        "not_run"
+                        if not text_rerank_rounds
+                        else "failed"
+                        if any(row["status"] == "failed" for row in text_rerank_rounds)
+                        else "unverified"
+                        if any(row["status"] == "unverified" for row in text_rerank_rounds)
+                        else "completed"
+                        if any(row["status"] == "completed" for row in text_rerank_rounds)
                         else "not_run"
                     ),
-                    "reason": "image_only" if not query else "not_configured" if not text_rerank_configured else None,
+                    "reason": "image_only"
+                    if not query
+                    else "not_configured"
+                    if not text_rerank_configured
+                    else None,
                     "remote": bool(settings.cross_encoder_url),
                     "rounds": text_rerank_rounds,
                 },
@@ -602,12 +659,16 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 answer_model = model
                 answer_model_name = settings.model_name
                 if images and settings.model_name != settings.visual_answer_model_name:
-                    vision_settings = settings.model_copy(update={"model_name": settings.visual_answer_model_name})
+                    vision_settings = settings.model_copy(
+                        update={"model_name": settings.visual_answer_model_name}
+                    )
                     answer_model = ModelClient(vision_settings, transport=getattr(model, "transport", None))
                     answer_model_name = settings.visual_answer_model_name
                 # No retrieval, memory search, or previous answer expands the inspected evidence batch.
                 documents = store.list(pid, "document")
-                result = await answer_from_sources(answer_model, snapshot["question"], sources, images, documents)
+                result = await answer_from_sources(
+                    answer_model, snapshot["question"], sources, images, documents
+                )
                 result.update(snapshot_id=snapshot["id"], used_sources=sources)
                 result["answer_trace"].update(
                     model=answer_model_name,
@@ -693,7 +754,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
     @app.get("/api/projects/{pid}/documents/{document_id}/pages/{page_number}/image")
     async def pdf_page_image(
-        pid: str, document_id: str, page_number: int,
+        pid: str,
+        document_id: str,
+        page_number: int,
         pdf_sha256: str | None = Query(default=None, pattern=r"^[0-9a-f]{64}$"),
         image_sha256: str | None = Query(default=None, pattern=r"^[0-9a-f]{64}$"),
     ):
@@ -982,12 +1045,18 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             sources, images = await asyncio.to_thread(prepare_sources, store, pid, retrieval["results"])
             vision_model = model
             if settings.model_name != settings.visual_answer_model_name:
-                vision_settings = settings.model_copy(update={"model_name": settings.visual_answer_model_name})
+                vision_settings = settings.model_copy(
+                    update={"model_name": settings.visual_answer_model_name}
+                )
                 vision_model = ModelClient(vision_settings, transport=getattr(model, "transport", None))
             documents = store.list(pid, "document")
             history = store.list(pid, "message")[-8:]
             result = await answer_from_sources(
-                vision_model, data.message, sources, images, documents,
+                vision_model,
+                data.message,
+                sources,
+                images,
+                documents,
                 history=[dict(role=m["role"], content=m["content"]) for m in history],
             )
             await asyncio.to_thread(assert_sources_unchanged, store, pid, sources)
@@ -995,12 +1064,24 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             result["answer_trace"]["retrieval"] = retrieval["trace"]
             if len(data.message) > 3000:
                 result["answer_trace"]["retrieval"]["warnings"].append("检索使用了问题的前 3000 个字符。")
-            store.put_many(pid, [
-                ("message", dict(role="user", content=data.message, citations=[]), None),
-                ("message", dict(role="assistant", content=result["answer"], citations=result["citations"],
-                                 visual_references=result["visual_references"], verification=result["verification"],
-                                 answer_trace=result["answer_trace"]), None),
-            ])
+            store.put_many(
+                pid,
+                [
+                    ("message", dict(role="user", content=data.message, citations=[]), None),
+                    (
+                        "message",
+                        dict(
+                            role="assistant",
+                            content=result["answer"],
+                            citations=result["citations"],
+                            visual_references=result["visual_references"],
+                            verification=result["verification"],
+                            answer_trace=result["answer_trace"],
+                        ),
+                        None,
+                    ),
+                ],
+            )
             return result
         chunks = await engine.retrieve(pid, data.message, 8)
         documents = store.list(pid, "document")

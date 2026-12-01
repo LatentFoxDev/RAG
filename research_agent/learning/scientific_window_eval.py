@@ -20,8 +20,15 @@ import numpy as np
 from research_agent.learning.multimodal_rerank_ablation import ranked_metrics
 from research_agent.unified_retrieval import fuse_results
 
-SOURCE_FILES = ("protocol.json", "queries.json", "pages.json", "text-candidates.jsonl",
-                "visual-candidates.jsonl", "results-shard-0.jsonl", "results-shard-1.jsonl")
+SOURCE_FILES = (
+    "protocol.json",
+    "queries.json",
+    "pages.json",
+    "text-candidates.jsonl",
+    "visual-candidates.jsonl",
+    "results-shard-0.jsonl",
+    "results-shard-1.jsonl",
+)
 
 
 def digest(path: Path) -> str:
@@ -117,22 +124,31 @@ def prepare(args):
         image_hashes[cid] = image_hash
     write(args.output / "image-sha256.json", image_hashes)
     input_hash = {name: digest(args.source / name) for name in SOURCE_FILES}
-    protocol = {"purpose": "exploratory same-candidate Qwen-window study on previously examined ViDoRe sample",
-                "questions": len(queries), "pages": len(pages), "source_sha256": input_hash,
-                "script_sha256": digest(Path(__file__)), "model_weight_sha256": weight_hash,
-                "image_manifest_sha256": digest(args.output / "image-sha256.json"),
-                "model_weight_size": model_weight.stat().st_size,
-                "model_weight_mtime_ns": model_weight.stat().st_mtime_ns,
-                "quantization": "nf4", "image_max_pixels": 600 * 600,
-                "shared_text": "Qwen receives title plus selected quote or page text, max 4000 chars",
-                "original_candidates": "same prior text BGE and ColSmol raw candidates, RRF k=60",
-                "arm20": "Qwen score RRF top20, output 20", "arm40": "Qwen score RRF top40, output 20",
-                "selection": "gold labels not used in candidate construction or scoring",
-                "qwen_latency": "sum per pair synchronized warm wall time; not service end-to-end",
-                "limitations": ["two English textbooks; test set previously inspected",
-                                "standard metrics count unjudged as zero; not human-confirmed negatives",
-                                "labels are accessed only in final evaluation, not model inputs",
-                                "answers are not generated; experiment cannot prove answer improvement"]}
+    protocol = {
+        "purpose": "exploratory same-candidate Qwen-window study on previously examined ViDoRe sample",
+        "questions": len(queries),
+        "pages": len(pages),
+        "source_sha256": input_hash,
+        "script_sha256": digest(Path(__file__)),
+        "model_weight_sha256": weight_hash,
+        "image_manifest_sha256": digest(args.output / "image-sha256.json"),
+        "model_weight_size": model_weight.stat().st_size,
+        "model_weight_mtime_ns": model_weight.stat().st_mtime_ns,
+        "quantization": "nf4",
+        "image_max_pixels": 600 * 600,
+        "shared_text": "Qwen receives title plus selected quote or page text, max 4000 chars",
+        "original_candidates": "same prior text BGE and ColSmol raw candidates, RRF k=60",
+        "arm20": "Qwen score RRF top20, output 20",
+        "arm40": "Qwen score RRF top40, output 20",
+        "selection": "gold labels not used in candidate construction or scoring",
+        "qwen_latency": "sum per pair synchronized warm wall time; not service end-to-end",
+        "limitations": [
+            "two English textbooks; test set previously inspected",
+            "standard metrics count unjudged as zero; not human-confirmed negatives",
+            "labels are accessed only in final evaluation, not model inputs",
+            "answers are not generated; experiment cannot prove answer improvement",
+        ],
+    }
     write(args.output / "protocol.json", protocol)
     print(f"Frozen {len(queries)} questions and Qwen identity", flush=True)
 
@@ -196,12 +212,23 @@ def score(args):
                 seconds = time.perf_counter() - t0
                 if not math.isfinite(val):
                     raise ValueError("Non-finite model score")
-                scored.append({"id": item["id"], "input_text_sha256": hashlib.sha256(content.encode()).hexdigest(),
-                               "rrf_rank": index, "score": val, "seconds": seconds})
+                scored.append(
+                    {
+                        "id": item["id"],
+                        "input_text_sha256": hashlib.sha256(content.encode()).hexdigest(),
+                        "rrf_rank": index,
+                        "score": val,
+                        "seconds": seconds,
+                    }
+                )
             scores = [row["score"] for row in scored]
-            row = {"query_id": qid, "model_identity": model.identity, "scores": scored,
-                   "ranking20": sorted_by_qwen(fused[:20], scores[:20]),
-                   "ranking40_to_20": sorted_by_qwen(fused, scores)}
+            row = {
+                "query_id": qid,
+                "model_identity": model.identity,
+                "scores": scored,
+                "ranking20": sorted_by_qwen(fused[:20], scores[:20]),
+                "ranking40_to_20": sorted_by_qwen(fused, scores),
+            }
             f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
@@ -234,49 +261,77 @@ def analyze(args):
         gold = query["gold"]
         labels2 = {pid for pid, grade in gold.items() if grade == 2}
         ranks = {"20": result["ranking20"], "40to20": result["ranking40_to_20"]}
-        metric = {name: {f"{metric}@{k}": value for k in (1, 5, 10, 20)
-                         for metric, value in ranked_metrics(rank, gold, k).items()}
-                  for name, rank in ranks.items()}
+        metric = {
+            name: {
+                f"{metric}@{k}": value
+                for k in (1, 5, 10, 20)
+                for metric, value in ranked_metrics(rank, gold, k).items()
+            }
+            for name, rank in ranks.items()
+        }
         prev = previous[qid]["rerank_details"]["C"]
         prev_by_id = {item["id"]: item["score"] for item in prev}
         if set(prev_by_id) != set(raw[:20]):
             raise ValueError("Previous Qwen candidate identity mismatch")
-        records.append({"query_id": qid, "source_documents": query["source_documents"],
-                        "content_types": query["content_types"], "metrics": metric,
-                        "candidate_recall_at_40": ranked_metrics(raw, gold, 40)["recall"],
-                        "complete_grade2": {name: bool(set(rank) & labels2) if labels2 else None
-                                            for name, rank in ranks.items()},
-                        "seconds": {"20": sum(s["seconds"] for s in scores[:20]),
-                                    "40to20": sum(s["seconds"] for s in scores)},
-                        "previous_max_abs_score_diff": max(abs(prev_by_id[s["id"]] - s["score"])
-                                                           for s in scores[:20]),
-                        "previous_ranking_equal": result["ranking20"] == previous[qid]["rankings"]["C"]})
+        records.append(
+            {
+                "query_id": qid,
+                "source_documents": query["source_documents"],
+                "content_types": query["content_types"],
+                "metrics": metric,
+                "candidate_recall_at_40": ranked_metrics(raw, gold, 40)["recall"],
+                "complete_grade2": {
+                    name: bool(set(rank) & labels2) if labels2 else None for name, rank in ranks.items()
+                },
+                "seconds": {
+                    "20": sum(s["seconds"] for s in scores[:20]),
+                    "40to20": sum(s["seconds"] for s in scores),
+                },
+                "previous_max_abs_score_diff": max(
+                    abs(prev_by_id[s["id"]] - s["score"]) for s in scores[:20]
+                ),
+                "previous_ranking_equal": result["ranking20"] == previous[qid]["rankings"]["C"],
+            }
+        )
     keys = ("hit@1", "hit@5", "recall@5", "recall@20", "ndcg@5", "ndcg@10", "mrr@10")
-    summary = {"questions": len(records),
-               "metrics": {v: {k: float(np.mean([r["metrics"][v][k] for r in records])) for k in keys}
-                           for v in ("20", "40to20")},
-               "candidate_recall_at_40": float(np.mean([r["candidate_recall_at_40"] for r in records])),
-               "complete_grade2": {}, "latency_seconds": {}, "differences": {},
-               "previous_ranking_exact_match_count": sum(r["previous_ranking_equal"] for r in records),
-               "previous_max_abs_score_diff": max(r["previous_max_abs_score_diff"] for r in records),
-               "limits": ["exploratory previously inspected two-book dataset",
-                          "question bootstrap conditional on these documents; not a new-document interval",
-                          "latency excludes retrieval, model load, network, generation and queueing"]}
+    summary = {
+        "questions": len(records),
+        "metrics": {
+            v: {k: float(np.mean([r["metrics"][v][k] for r in records])) for k in keys}
+            for v in ("20", "40to20")
+        },
+        "candidate_recall_at_40": float(np.mean([r["candidate_recall_at_40"] for r in records])),
+        "complete_grade2": {},
+        "latency_seconds": {},
+        "differences": {},
+        "previous_ranking_exact_match_count": sum(r["previous_ranking_equal"] for r in records),
+        "previous_max_abs_score_diff": max(r["previous_max_abs_score_diff"] for r in records),
+        "limits": [
+            "exploratory previously inspected two-book dataset",
+            "question bootstrap conditional on these documents; not a new-document interval",
+            "latency excludes retrieval, model load, network, generation and queueing",
+        ],
+    }
     rng = np.random.default_rng(20261105)
     for v in ("20", "40to20"):
         complete = [r["complete_grade2"][v] for r in records if r["complete_grade2"][v] is not None]
         times = [r["seconds"][v] for r in records]
         summary["complete_grade2"][v] = {"covered": sum(complete), "eligible": len(complete)}
-        summary["latency_seconds"][v] = {"mean": float(np.mean(times)),
-                                         "p50": float(np.percentile(times, 50)),
-                                         "p95": float(np.percentile(times, 95))}
+        summary["latency_seconds"][v] = {
+            "mean": float(np.mean(times)),
+            "p50": float(np.percentile(times, 50)),
+            "p95": float(np.percentile(times, 95)),
+        }
     for k in ("ndcg@5", "hit@5", "recall@5", "recall@20"):
         delta = np.array([r["metrics"]["40to20"][k] - r["metrics"]["20"][k] for r in records])
         sample = np.mean(delta[rng.integers(0, len(delta), size=(10000, len(delta)))], axis=1)
-        summary["differences"][k] = {"mean": float(delta.mean()),
+        summary["differences"][k] = {
+            "mean": float(delta.mean()),
             "conditional_question_bootstrap_95": [float(v) for v in np.percentile(sample, (2.5, 97.5))],
-            "improved": int((delta > 0).sum()), "unchanged": int((delta == 0).sum()),
-            "worsened": int((delta < 0).sum())}
+            "improved": int((delta > 0).sum()),
+            "unchanged": int((delta == 0).sum()),
+            "worsened": int((delta < 0).sum()),
+        }
     write(args.output / "per-query-metrics.json", records)
     write(args.output / "summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

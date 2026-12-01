@@ -19,15 +19,20 @@ URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/train_val/SPIQ
 MAX_MEMBER_BYTES = 20 * 1024 * 1024
 
 
-def fetch_range(session: requests.Session, start: int, end: int, *, url: str = URL, size: int = ARCHIVE_SIZE) -> bytes:
+def fetch_range(
+    session: requests.Session, start: int, end: int, *, url: str = URL, size: int = ARCHIVE_SIZE
+) -> bytes:
     if not 0 <= start <= end < size:
         raise ValueError("ZIP 分段范围无效")
     for attempt in range(4):
         try:
             response = session.get(url, headers={"Range": f"bytes={start}-{end}"}, timeout=(30, 120))
             expected = f"bytes {start}-{end}/{size}"
-            if (response.status_code != 206 or response.headers.get("Content-Range") != expected
-                    or len(response.content) != end - start + 1):
+            if (
+                response.status_code != 206
+                or response.headers.get("Content-Range") != expected
+                or len(response.content) != end - start + 1
+            ):
                 raise ValueError("ZIP 服务器未提供指定字节范围")
             return response.content
         except (requests.RequestException, ValueError):
@@ -78,16 +83,22 @@ def remote_index(session: requests.Session) -> dict[str, zipfile.ZipInfo]:
 
 
 def zip_member_name(paper_id: str, figure: str, *, prefix: str) -> str:
-    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", paper_id)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.png", figure)):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", paper_id) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._-]*\.png", figure
+    ):
         raise ValueError("SPIQA 论文或图片文件名无效")
     return f"{prefix}/{paper_id}/{figure}"
 
 
 def fetch_member(session: requests.Session, info: zipfile.ZipInfo) -> bytes:
-    if (info.file_size <= 0 or info.file_size > MAX_MEMBER_BYTES or info.compress_size <= 0
-            or info.compress_size > MAX_MEMBER_BYTES or info.compress_type not in (0, 8)
-            or info.flag_bits & 1):
+    if (
+        info.file_size <= 0
+        or info.file_size > MAX_MEMBER_BYTES
+        or info.compress_size <= 0
+        or info.compress_size > MAX_MEMBER_BYTES
+        or info.compress_type not in (0, 8)
+        or info.flag_bits & 1
+    ):
         raise ValueError("SPIQA ZIP 条目大小或压缩方式不受支持")
     # Read a small header margin once; fall back to the exact payload if the local extra field is longer.
     margin = 1024 + len(info.filename.encode("utf-8"))
@@ -98,11 +109,13 @@ def fetch_member(session: requests.Session, info: zipfile.ZipInfo) -> bytes:
         raise ValueError("ZIP 条目头与索引不一致")
     start = 30 + header[-2] + header[-1]
     if start + info.compress_size > len(payload):
-        payload = fetch_range(session, info.header_offset, info.header_offset + start + info.compress_size - 1)
-    local_name = payload[30:30 + header[-2]].decode("utf-8" if header[2] & 0x800 else "cp437")
+        payload = fetch_range(
+            session, info.header_offset, info.header_offset + start + info.compress_size - 1
+        )
+    local_name = payload[30 : 30 + header[-2]].decode("utf-8" if header[2] & 0x800 else "cp437")
     if local_name != info.filename:
         raise ValueError("ZIP 条目名称与索引不一致")
-    compressed = payload[start:start + info.compress_size]
+    compressed = payload[start : start + info.compress_size]
     if info.compress_type == 0:
         raw = compressed
     else:
@@ -110,6 +123,10 @@ def fetch_member(session: requests.Session, info: zipfile.ZipInfo) -> bytes:
         raw = decompressor.decompress(compressed, info.file_size + 1)
         if not decompressor.eof or decompressor.unconsumed_tail or decompressor.unused_data:
             raise ValueError("ZIP 条目压缩数据无效")
-    if len(raw) != info.file_size or zlib.crc32(raw) & 0xFFFFFFFF != info.CRC or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+    if (
+        len(raw) != info.file_size
+        or zlib.crc32(raw) & 0xFFFFFFFF != info.CRC
+        or not raw.startswith(b"\x89PNG\r\n\x1a\n")
+    ):
         raise ValueError("SPIQA 图片解压、CRC 或格式校验失败")
     return raw

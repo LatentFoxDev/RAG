@@ -28,7 +28,11 @@ def compare_one(plan_row, saved, query):
     if plan_row["query_id"] != query["query_id"] or plan_row["query"] != query["query"]:
         raise ValueError("Frozen question and qrels source do not match")
     gold = query.get("gold")
-    if not isinstance(gold, dict) or not gold or any(type(v) is not int or v not in (1, 2) for v in gold.values()):
+    if (
+        not isinstance(gold, dict)
+        or not gold
+        or any(type(v) is not int or v not in (1, 2) for v in gold.values())
+    ):
         raise ValueError("Invalid graded page qrels")
     result = {}
     for name in ("nf4", "bf16"):
@@ -36,9 +40,12 @@ def compare_one(plan_row, saved, query):
         at5 = ranked_metrics(rank, gold, 5)
         at20 = ranked_metrics(rank, gold, 20)
         result[name] = {"hit@5": at5["hit"], "recall@20": at20["recall"], "ndcg@5": at5["ndcg"]}
-    return {"query_id": plan_row["query_id"], "source_documents": query.get("source_documents", []),
-            "metrics": result,
-            "difference_bf16_minus_nf4": {k: result["bf16"][k] - result["nf4"][k] for k in METRICS}}
+    return {
+        "query_id": plan_row["query_id"],
+        "source_documents": query.get("source_documents", []),
+        "metrics": result,
+        "difference_bf16_minus_nf4": {k: result["bf16"][k] - result["nf4"][k] for k in METRICS},
+    }
 
 
 def summarize_records(records, seed=BOOTSTRAP_SEED, samples=BOOTSTRAPS):
@@ -55,12 +62,15 @@ def summarize_records(records, seed=BOOTSTRAP_SEED, samples=BOOTSTRAPS):
         if not np.isfinite(delta).all():
             raise ValueError("Non-finite result")
         boot = delta[indexes].mean(axis=1)
-        result[metric] = {"nf4": float(left.mean()), "bf16": float(right.mean()),
-                          "difference_bf16_minus_nf4": float(delta.mean()),
-                          "paired_question_bootstrap_95": [float(x) for x in np.percentile(boot, [2.5, 97.5])],
-                          "improved_questions": int((delta > 0).sum()),
-                          "unchanged_questions": int((delta == 0).sum()),
-                          "worsened_questions": int((delta < 0).sum())}
+        result[metric] = {
+            "nf4": float(left.mean()),
+            "bf16": float(right.mean()),
+            "difference_bf16_minus_nf4": float(delta.mean()),
+            "paired_question_bootstrap_95": [float(x) for x in np.percentile(boot, [2.5, 97.5])],
+            "improved_questions": int((delta > 0).sum()),
+            "unchanged_questions": int((delta == 0).sum()),
+            "worsened_questions": int((delta < 0).sum()),
+        }
     return result
 
 
@@ -81,7 +91,9 @@ def validate_recheck(output, plan):
         if not math.isclose(difference, item["absolute_difference"], rel_tol=0, abs_tol=1e-12):
             raise ValueError("Invalid NF4 verification difference")
         diffs.append(difference)
-    if max(diffs) > NF4_ATOL or not math.isclose(marker["max_abs_difference"], max(diffs), rel_tol=0, abs_tol=1e-12):
+    if max(diffs) > NF4_ATOL or not math.isclose(
+        marker["max_abs_difference"], max(diffs), rel_tol=0, abs_tol=1e-12
+    ):
         raise ValueError("NF4 verification exceeded tolerance")
 
 
@@ -106,26 +118,35 @@ def run(args):
     if set(scores) != {r["query_id"] for r in plan}:
         raise ValueError("BF16 scores do not cover the frozen sample")
     records = [compare_one(row, scores[row["query_id"]], queries[row["query_id"]]) for row in plan]
-    summary = {"questions": len(records), "metrics": summarize_records(records),
-               "bootstrap": {"unit": "question, paired", "draws": BOOTSTRAPS, "seed": BOOTSTRAP_SEED},
-               "limitations": ["post-hoc 48-question sample from two previously examined English textbooks",
-                               "question-level intervals are conditional on these books, not document generalization",
-                               "unjudged pages receive zero for graded metrics but are not verified irrelevant",
-                               "multiple metrics are exploratory and not adjusted for multiple comparisons",
-                               "retrieval metrics do not evaluate answer correctness or citation grounding"]}
+    summary = {
+        "questions": len(records),
+        "metrics": summarize_records(records),
+        "bootstrap": {"unit": "question, paired", "draws": BOOTSTRAPS, "seed": BOOTSTRAP_SEED},
+        "limitations": [
+            "post-hoc 48-question sample from two previously examined English textbooks",
+            "question-level intervals are conditional on these books, not document generalization",
+            "unjudged pages receive zero for graded metrics but are not verified irrelevant",
+            "multiple metrics are exploratory and not adjusted for multiple comparisons",
+            "retrieval metrics do not evaluate answer correctness or citation grounding",
+        ],
+    }
     args.evaluation.mkdir(parents=True, exist_ok=False)
-    evaluation_protocol = {"purpose": "same-candidate paired BF16 vs NF4 relevance evaluation",
-                           "selection": "fixed precision-diagnostic plan, qrels first accessed at evaluation",
-                           "precision_protocol_sha256": digest(args.output / "protocol.json"),
-                           "plan_sha256": digest(args.output / "plan.json"),
-                           "nf4_recheck_sha256": digest(args.output / "nf4-repro.json"),
-                           "score_files_sha256": {p.name: digest(p) for p in score_files},
-                           "qrels_file_sha256": digest(args.source / "queries.json"),
-                           "scoring_script_sha256": protocol["script_sha256"],
-                           "metrics_implementation_sha256": digest(Path(metrics_module.__file__)),
-                           "evaluation_script_sha256": digest(Path(__file__)),
-                           "metrics": list(METRICS), "bootstrap_seed": BOOTSTRAP_SEED,
-                           "bootstrap_draws": BOOTSTRAPS, "scope": summary["limitations"]}
+    evaluation_protocol = {
+        "purpose": "same-candidate paired BF16 vs NF4 relevance evaluation",
+        "selection": "fixed precision-diagnostic plan, qrels first accessed at evaluation",
+        "precision_protocol_sha256": digest(args.output / "protocol.json"),
+        "plan_sha256": digest(args.output / "plan.json"),
+        "nf4_recheck_sha256": digest(args.output / "nf4-repro.json"),
+        "score_files_sha256": {p.name: digest(p) for p in score_files},
+        "qrels_file_sha256": digest(args.source / "queries.json"),
+        "scoring_script_sha256": protocol["script_sha256"],
+        "metrics_implementation_sha256": digest(Path(metrics_module.__file__)),
+        "evaluation_script_sha256": digest(Path(__file__)),
+        "metrics": list(METRICS),
+        "bootstrap_seed": BOOTSTRAP_SEED,
+        "bootstrap_draws": BOOTSTRAPS,
+        "scope": summary["limitations"],
+    }
     write(args.evaluation / "protocol.json", evaluation_protocol)
     with (args.evaluation / "per-query.jsonl").open("x", encoding="utf-8") as stream:
         for row in records:

@@ -109,11 +109,13 @@ def make_evaluator(validator, val_rows, batch_size, validation_label="trec"):
                 qasper_paragraph_eligible=qasper["paragraph_eligible"],
                 qasper_paragraph_mean_fraction=qasper["paragraph_mean_fraction"],
             )
-            result.update({
-                f"{validation_label}_judged_ndcg_at_10": pool["ndcg@10"],
-                f"{validation_label}_judged_mrr_at_10": pool["mrr@10"],
-                f"{validation_label}_judged_recall_at_10": pool["recall@10"],
-            })
+            result.update(
+                {
+                    f"{validation_label}_judged_ndcg_at_10": pool["ndcg@10"],
+                    f"{validation_label}_judged_mrr_at_10": pool["mrr@10"],
+                    f"{validation_label}_judged_recall_at_10": pool["recall@10"],
+                }
+            )
             if qasper["highlight_complete_rate"] is not None:
                 result["qasper_highlight_complete_rate"] = qasper["highlight_complete_rate"]
             if layout()[0] == 0:
@@ -291,9 +293,11 @@ def train(args):
         limitations=[
             "四卡每卡批量 2 时全局批量为 8，与此前单卡批量 2 的训练配置不同。",
             "QASPER dev 用于选模型，不能把开发集成绩作为未触碰测试集结论。",
-            ("TREC 指标只在已标注的英文生物医学候选池上计算；验证集仅 10 个主题。"
-             if validation_label == "trec" else
-             "QASPER 训练数据内部候选池使用未标注的弱负例，不是完整人工相关性标签。"),
+            (
+                "TREC 指标只在已标注的英文生物医学候选池上计算；验证集仅 10 个主题。"
+                if validation_label == "trec"
+                else "QASPER 训练数据内部候选池使用未标注的弱负例，不是完整人工相关性标签。"
+            ),
             "仅保存模型权重，不支持完整优化器状态的可靠断点续训。",
             "未经训练或训练前向检查不保证正式反向传播不会显存不足。",
         ],

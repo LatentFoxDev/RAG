@@ -1,4 +1,5 @@
 """Aggregate saved isolated workbench benchmark records; no model calls."""
+
 import argparse
 import json
 from pathlib import Path
@@ -11,8 +12,10 @@ parser.add_argument("--allow-incomplete", action="store_true")
 parser.add_argument("--save", type=Path)
 args = parser.parse_args()
 result = aggregate(args.output)
-if not args.allow_incomplete and any(result[name] != result["planned_questions"]
-    for name in ("completed_unified", "completed_chat", "completed_ragas")):
+if not args.allow_incomplete and any(
+    result[name] != result["planned_questions"]
+    for name in ("completed_unified", "completed_chat", "completed_ragas")
+):
     raise ValueError("Run is incomplete; use --allow-incomplete to inspect partial results")
 if args.save:
     with args.save.open("x", encoding="utf-8") as stream:

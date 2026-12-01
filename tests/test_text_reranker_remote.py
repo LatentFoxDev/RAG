@@ -32,8 +32,9 @@ class TextFixture:
 @pytest.fixture
 def remote_text():
     model = TextFixture()
-    server = make_server(model, TOKEN, 0, max_documents=100, max_text_chars=22001,
-                         max_body_bytes=5_000_000, allow_image=False)
+    server = make_server(
+        model, TOKEN, 0, max_documents=100, max_text_chars=22001, max_body_bytes=5_000_000, allow_image=False
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -47,7 +48,14 @@ def remote_text():
 def candidates():
     return [
         {"id": "a", "document_id": "d", "title": "Title A", "text": "other", "locator": "p1", "score": 0.1},
-        {"id": "b", "document_id": "d", "title": "Title B", "text": "preferred", "locator": "p2", "score": 0.2},
+        {
+            "id": "b",
+            "document_id": "d",
+            "title": "Title B",
+            "text": "preferred",
+            "locator": "p2",
+            "score": 0.2,
+        },
     ]
 
 
@@ -61,9 +69,9 @@ def test_remote_text_preserves_inputs_and_returns_full_ranked_set(remote_text):
     assert result[0]["neural_score"] == 1
     assert result[0]["neural_model"] == "test-domain-cross-encoder（远程服务）"
     assert result[0]["retrieval_method"] == "cross_encoder"
-    assert model.calls == [(
-        {"text": "question"}, [{"text": "Title A\nother"}, {"text": "Title B\npreferred"}]
-    )]
+    assert model.calls == [
+        ({"text": "question"}, [{"text": "Title A\nother"}, {"text": "Title B\npreferred"}])
+    ]
 
 
 def test_text_service_auth_limits_and_no_image(remote_text):
@@ -73,12 +81,24 @@ def test_text_service_auth_limits_and_no_image(remote_text):
         rerank_remote("q", candidates(), url, "wrong-token")
     with pytest.raises(NeuralRankerError):
         rerank_remote("q", candidates(), "http://example.org", TOKEN)
-    assert httpx.post(url + "/score", headers=headers, json={
-        "query": {"text": "q"}, "documents": [{"text": "x", "image_base64": "AA=="}]
-    }, trust_env=False).status_code == 400
-    assert httpx.post(url + "/score", headers=headers, json={
-        "query": {"text": "q"}, "documents": [{"text": "x"}] * 101
-    }, trust_env=False).status_code == 400
+    assert (
+        httpx.post(
+            url + "/score",
+            headers=headers,
+            json={"query": {"text": "q"}, "documents": [{"text": "x", "image_base64": "AA=="}]},
+            trust_env=False,
+        ).status_code
+        == 400
+    )
+    assert (
+        httpx.post(
+            url + "/score",
+            headers=headers,
+            json={"query": {"text": "q"}, "documents": [{"text": "x"}] * 101},
+            trust_env=False,
+        ).status_code
+        == 400
+    )
     assert not model.calls
 
 
@@ -125,9 +145,12 @@ def test_text_model_uses_exact_query_and_document_input(tmp_path, monkeypatch):
 
 def test_settings_report_the_two_rerankers_without_exposing_tokens(tmp_path):
     settings = Settings(
-        _env_file=None, data_dir=tmp_path,
-        cross_encoder_url="http://127.0.0.1:18895", cross_encoder_token=SecretStr(TOKEN),
-        multimodal_reranker_url="http://127.0.0.1:18894", multimodal_reranker_token=SecretStr(TOKEN),
+        _env_file=None,
+        data_dir=tmp_path,
+        cross_encoder_url="http://127.0.0.1:18895",
+        cross_encoder_token=SecretStr(TOKEN),
+        multimodal_reranker_url="http://127.0.0.1:18894",
+        multimodal_reranker_token=SecretStr(TOKEN),
     )
     with TestClient(create_app(settings)) as client:
         response = client.get("/api/settings")

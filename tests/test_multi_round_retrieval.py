@@ -37,7 +37,9 @@ def result(id, text):
     }
 
 
-def reflection(*, source="one", anchor="Lumen", query="Lumen evaluation", aspect_status="open", citation=None):
+def reflection(
+    *, source="one", anchor="Lumen", query="Lumen evaluation", aspect_status="open", citation=None
+):
     return RetrievalReflection.model_validate(
         {
             "aspects": [
@@ -62,17 +64,20 @@ def reflection(*, source="one", anchor="Lumen", query="Lumen evaluation", aspect
 def test_rejects_fabricated_or_unlocatable_support_and_keeps_missing_requirements():
     sources = [{"source_id": "one", "text": "RiverModel uses Lumen."}]
     previous = [{"aspect_id": "old", "description": "原有缺口", "status": "open", "evidence": []}]
-    model = reflection(
-        aspect_status="covered", citation={"source_id": "one", "quote": "not in source"}
-    )
+    model = reflection(aspect_status="covered", citation={"source_id": "one", "quote": "not in source"})
     aspects = update_aspects(previous, model, sources)
     assert {item["aspect_id"] for item in aspects} == {"old", "evaluation"}
     assert next(item for item in aspects if item["aspect_id"] == "evaluation")["status"] == "open"
     assert validate_proposal(model.next_query, aspects, "RiverModel", sources, ["RiverModel"]) is None
     fake = reflection(anchor="Invented")
-    assert validate_proposal(fake.next_query, aspects, "RiverModel", sources, ["RiverModel"]) == "invalid_anchor"
+    assert (
+        validate_proposal(fake.next_query, aspects, "RiverModel", sources, ["RiverModel"]) == "invalid_anchor"
+    )
     absent = reflection(anchor="Lumen", query="different words")
-    assert validate_proposal(absent.next_query, aspects, "RiverModel", sources, ["RiverModel"]) == "anchor_missing_in_query"
+    assert (
+        validate_proposal(absent.next_query, aspects, "RiverModel", sources, ["RiverModel"])
+        == "anchor_missing_in_query"
+    )
 
 
 def test_query_dedup_and_repeated_rounds_do_not_add_unlimited_votes():
@@ -118,7 +123,9 @@ def test_followup_text_reranker_failure_retains_first_round_and_reports_incomple
         raise NeuralRankerError("fixture unavailable")
 
     outcome = asyncio.run(
-        multi_round_search("RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8
+        )
     )
     assert outcome["trace"]["stop_reason"] == "followup_failed"
     assert outcome["trace"]["status"] == "incomplete"
@@ -151,7 +158,9 @@ def test_independent_review_reopens_false_coverage_before_followup():
             self.plans = 0
             self.reviews = 0
 
-        async def structured(self, task, data, schema, before_call, on_usage, max_output_tokens, prefer_low_reasoning):
+        async def structured(
+            self, task, data, schema, before_call, on_usage, max_output_tokens, prefer_low_reasoning
+        ):
             before_call()
             on_usage(10)
             if schema.__name__ == "CoverageReview":
@@ -182,7 +191,9 @@ def test_independent_review_reopens_false_coverage_before_followup():
         return [result("two", "Lumen uses GraniteBench."), result("one", "RiverModel uses Lumen.")]
 
     outcome = asyncio.run(
-        multi_round_search("RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8
+        )
     )
     assert outcome["trace"]["stop_reason"] == "model_judged_covered"
     assert outcome["trace"]["coverage_reviews"][0]["rejected_aspects"] == ["evaluation"]
@@ -221,7 +232,9 @@ def test_rejected_duplicate_query_falls_back_to_valid_anchored_alternative():
         return [result("two", "Lumen uses GraniteBench.")]
 
     outcome = asyncio.run(
-        multi_round_search("RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8
+        )
     )
     assert calls == ["Lumen evaluation"]
     assert outcome["trace"]["rejected_queries"][0]["reason"] == "duplicate_query"
@@ -247,9 +260,9 @@ def test_review_identifies_missing_question_requirement_and_continues_search():
                     {
                         "verdicts": verdicts,
                         "requirements_complete": "no" if self.reviews == 1 else "yes",
-                        "missing_requirements": [
-                            {"aspect_id": "benchmark", "description": "核对评估基准"}
-                        ] if self.reviews == 1 else [],
+                        "missing_requirements": [{"aspect_id": "benchmark", "description": "核对评估基准"}]
+                        if self.reviews == 1
+                        else [],
                     }
                 )
             self.plans += 1
@@ -263,7 +276,10 @@ def test_review_identifies_missing_question_requirement_and_continues_search():
                 return schema.model_validate({"aspects": [method]})
             benchmark = {"aspect_id": "benchmark", "description": "核对评估基准", "status": "open"}
             if self.plans == 2:
-                assert any(item["aspect_id"] == "benchmark" and item["status"] == "open" for item in data["previous_aspects"])
+                assert any(
+                    item["aspect_id"] == "benchmark" and item["status"] == "open"
+                    for item in data["previous_aspects"]
+                )
                 return schema.model_validate(
                     {
                         "aspects": [method, benchmark],
@@ -284,7 +300,13 @@ def test_review_identifies_missing_question_requirement_and_continues_search():
         return [result("two", "Lumen uses GraniteBench."), result("one", "RiverModel uses Lumen.")]
 
     outcome = asyncio.run(
-        multi_round_search("RiverModel method and benchmark", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel method and benchmark",
+            [result("one", "RiverModel uses Lumen.")],
+            retrieve,
+            Model(),
+            limit=8,
+        )
     )
     assert outcome["trace"]["stop_reason"] == "model_judged_covered"
     assert outcome["trace"]["coverage_reviews"][0]["added_requirements"] == ["benchmark"]
@@ -307,7 +329,9 @@ def test_uncertain_requirement_coverage_cannot_finish_as_complete():
         raise AssertionError("没有明确缺口时不能虚构补检")
 
     value = asyncio.run(
-        multi_round_search("RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8
+        )
     )
     assert value["trace"]["stop_reason"] == "review_incomplete"
     assert value["trace"]["status"] == "incomplete"
@@ -330,7 +354,9 @@ def test_review_failure_and_model_timeout_never_report_completed(monkeypatch):
 
     monkeypatch.setattr(module, "MODEL_TIMEOUT_SECONDS", 0.01)
     value = asyncio.run(
-        multi_round_search("RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8
+        )
     )
     assert value["trace"]["stop_reason"] == "review_error"
     assert value["trace"]["error_code"] == "timeout"
@@ -359,16 +385,22 @@ def test_short_controller_effort_is_deepseek_specific_and_respects_disabled(tmp_
         )
 
     client = ModelClient(settings, transport=httpx.MockTransport(handle))
-    asyncio.run(client.structured("check", {}, CoverageReview, max_output_tokens=2500, prefer_low_reasoning=True))
+    asyncio.run(
+        client.structured("check", {}, CoverageReview, max_output_tokens=2500, prefer_low_reasoning=True)
+    )
     assert bodies[0]["max_tokens"] == 2500
     assert bodies[0].get("reasoning_effort") == (None if thinking == "disabled" else "low")
     assert bodies[0].get("thinking") == ({"type": thinking} if thinking != "default" else None)
 
 
-@pytest.mark.parametrize("problem", ["invalid_anchor", "duplicate_query", "no_new_top_candidates", "model_error"])
+@pytest.mark.parametrize(
+    "problem", ["invalid_anchor", "duplicate_query", "no_new_top_candidates", "model_error"]
+)
 def test_stop_conditions_preserve_completed_results(problem):
     class Model:
-        async def structured(self, task, data, schema, before_call, on_usage, max_output_tokens, prefer_low_reasoning):
+        async def structured(
+            self, task, data, schema, before_call, on_usage, max_output_tokens, prefer_low_reasoning
+        ):
             before_call()
             on_usage(15)
             if problem == "model_error":
@@ -388,7 +420,9 @@ def test_stop_conditions_preserve_completed_results(problem):
         return [result("one", "RiverModel uses Lumen.")]
 
     outcome = asyncio.run(
-        multi_round_search("RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8)
+        multi_round_search(
+            "RiverModel", [result("one", "RiverModel uses Lumen.")], retrieve, Model(), limit=8
+        )
     )
     assert outcome["trace"]["stop_reason"] == problem
     assert outcome["results"][0]["id"] == "one"
@@ -470,7 +504,9 @@ def test_actual_api_and_provider_protocol_executes_grounded_multihop_and_keeps_s
             ("source 1", "RiverModel uses Lumen."),
             ("source 2", "Lumen is evaluated on GraniteBench."),
         ):
-            client.post(f"/api/projects/{pid}/documents", json={"title": title, "content": text}).raise_for_status()
+            client.post(
+                f"/api/projects/{pid}/documents", json={"title": title, "content": text}
+            ).raise_for_status()
         client.post(
             f"/api/projects/{other}/documents", json={"title": "other", "content": "outsider Lumen"}
         ).raise_for_status()

@@ -25,9 +25,17 @@ def test_disjoint_chunks_cover_only_if_missing_characters_are_whitespace():
 
 def test_raw_annotations_support_alternatives_and_require_both_pieces():
     paper = {"full_text": [{"paragraphs": ["Alpha claim.", "Second part.", "Alpha claim."]}]}
-    qa = {"answers": [{"answer": {"unanswerable": False,
-                                  "evidence": ["Alpha claim.", "Second part."],
-                                  "highlighted_evidence": ["Alpha", "part."]}}]}
+    qa = {
+        "answers": [
+            {
+                "answer": {
+                    "unanswerable": False,
+                    "evidence": ["Alpha claim.", "Second part."],
+                    "highlighted_evidence": ["Alpha", "part."],
+                }
+            }
+        ]
+    }
     paragraphs, refs, disagreement = rebuild_raw_references("p", paper, qa)
     assert not disagreement
     chunks = [
@@ -35,6 +43,10 @@ def test_raw_annotations_support_alternatives_and_require_both_pieces():
         {"paragraph_id": "p:s0:p1", "start": 0, "end": 12, "text": "Second part."},
     ]
     score = raw_scores(paragraphs, refs, chunks)
-    assert score == {"paragraph_complete": True, "best_reference_fraction": 1.0,
-                     "highlight_eligible": True, "highlight_complete": True}
+    assert score == {
+        "paragraph_complete": True,
+        "best_reference_fraction": 1.0,
+        "highlight_eligible": True,
+        "highlight_complete": True,
+    }
     assert raw_scores(paragraphs, refs, chunks[:1])["paragraph_complete"] is False

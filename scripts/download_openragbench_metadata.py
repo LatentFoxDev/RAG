@@ -35,7 +35,11 @@ def main():
         json.loads(payload)
         with (OUTPUT / name).open("xb") as stream:
             stream.write(payload)
-        files[name] = {"bytes": len(payload), "git_blob_sha1": expected, "sha256": hashlib.sha256(payload).hexdigest()}
+        files[name] = {
+            "bytes": len(payload),
+            "git_blob_sha1": expected,
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
     manifest = {
         "source": "https://huggingface.co/datasets/vectara/open_ragbench",
         "revision": REVISION,

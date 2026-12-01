@@ -24,15 +24,25 @@ def valid_run(tmp_path):
     report = {"input": identity, "best_trained_epoch": 1, "best_adapter": str(adapter.resolve())}
     (training / "protocol.json").write_text(json.dumps(train_protocol), encoding="utf-8")
     (training / "training_report.json").write_text(json.dumps(report), encoding="utf-8")
-    source = {"question_id": "q1", "paper_id": "p1", "reference": "f1",
-              "candidates": [{"figure": "f1"}, {"figure": "f2"}]}
+    source = {
+        "question_id": "q1",
+        "paper_id": "p1",
+        "reference": "f1",
+        "candidates": [{"figure": "f1"}, {"figure": "f2"}],
+    }
     measured = [measure(source, [0.75, 0.25])]
     write_results(training / "validation-epoch1", measured, summarize(measured))
     evaluation = tmp_path / "evaluation"
     evaluation.mkdir()
-    protocol = {"quantized": False, "split": "val", "modality": "both", "input": identity,
-                "base_model": model, "adapter": str(adapter.resolve()),
-                "adapter_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}
+    protocol = {
+        "quantized": False,
+        "split": "val",
+        "modality": "both",
+        "input": identity,
+        "base_model": model,
+        "adapter": str(adapter.resolve()),
+        "adapter_sha256": hashlib.sha256(weights.read_bytes()).hexdigest(),
+    }
     (evaluation / "protocol.json").write_text(json.dumps(protocol), encoding="utf-8")
     write_results(evaluation / "results", measured, summarize(measured))
     return training, evaluation, tmp_path / "audit.json"
@@ -46,12 +56,15 @@ def test_bf16_saved_adapter_reproduces_validation(valid_run):
     assert report["maximum_absolute_score_difference"] == 0
 
 
-@pytest.mark.parametrize("changed", [
-    {"quantized": True},
-    {"split": "test"},
-    {"modality": "image"},
-    {"adapter_sha256": "wrong"},
-])
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"quantized": True},
+        {"split": "test"},
+        {"modality": "image"},
+        {"adapter_sha256": "wrong"},
+    ],
+)
 def test_bf16_audit_rejects_wrong_evaluation_protocol(valid_run, changed):
     training, evaluation, output = valid_run
     protocol_file = evaluation / "protocol.json"

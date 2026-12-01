@@ -23,6 +23,8 @@
 
 这些报告记录各次实验的协议与结果。部分产物存放在报告指定的外部归档或个人实验目录。
 
+如果冻结的实验协议记录了 Python 脚本的 SHA-256，续跑或核验时请使用生成该协议时的源码快照。代码排版也会改变文件的 SHA-256。使用当前源码开始新实验时，指定新的输出目录。
+
 | 主题 | 记录 |
 | --- | --- |
 | 词面、向量与监督重排 | [公开论文试验](EXPERIMENTS_2026-10-31.md)、[真实标签训练](EXPERIMENTS_SUPERVISED_2026-10-31.md)、[科研检索调研](SCIENTIFIC_RETRIEVAL_RESEARCH_2026-11-05.md)、[11 月 5 日实验](SCIENTIFIC_RETRIEVAL_EXPERIMENT_2026-11-05.md)、[11 月 6 日实验](SCIENTIFIC_RETRIEVAL_EXPERIMENT_2026-11-06.md) |

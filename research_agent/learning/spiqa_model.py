@@ -11,7 +11,9 @@ MIN_PIXELS = 28 * 28
 MAX_LENGTH = 4096
 
 
-def load_model(model_dir: Path, device: str, *, quantized: bool, trainable: bool = False, adapter: Path | None = None):
+def load_model(
+    model_dir: Path, device: str, *, quantized: bool, trainable: bool = False, adapter: Path | None = None
+):
     import torch
     from sentence_transformers import CrossEncoder
 
@@ -37,8 +39,12 @@ def load_model(model_dir: Path, device: str, *, quantized: bool, trainable: bool
             device_map={"": local_device},
         )
     model = CrossEncoder(
-        str(model_dir), device=device, local_files_only=True, trust_remote_code=False,
-        max_length=MAX_LENGTH, model_kwargs=kwargs,
+        str(model_dir),
+        device=device,
+        local_files_only=True,
+        trust_remote_code=False,
+        max_length=MAX_LENGTH,
+        model_kwargs=kwargs,
         processor_kwargs={"min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS},
     )
     if not model.supports("image"):
@@ -49,13 +55,18 @@ def load_model(model_dir: Path, device: str, *, quantized: bool, trainable: bool
         backbone = model[0].auto_model
         backbone.config.use_cache = False
         model[0].auto_model = prepare_model_for_kbit_training(
-            backbone, use_gradient_checkpointing=trainable, gradient_checkpointing_kwargs={"use_reentrant": False}
+            backbone,
+            use_gradient_checkpointing=trainable,
+            gradient_checkpointing_kwargs={"use_reentrant": False},
         )
     if trainable:
         from peft import LoraConfig
 
-        model.add_adapter(LoraConfig(r=8, lora_alpha=16, lora_dropout=0.05,
-                                     target_modules=["q_proj", "v_proj"], bias="none"))
+        model.add_adapter(
+            LoraConfig(
+                r=8, lora_alpha=16, lora_dropout=0.05, target_modules=["q_proj", "v_proj"], bias="none"
+            )
+        )
         trainable_names = [name for name, parameter in model.named_parameters() if parameter.requires_grad]
         if not trainable_names or any("lora_" not in name for name in trainable_names):
             raise ValueError("量化模型的可训练参数不是预期的 LoRA 参数")

@@ -1,4 +1,5 @@
 """Evaluate shared-section-text page proxies without claiming visual gold labels."""
+
 import argparse
 import json
 from pathlib import Path
@@ -16,4 +17,6 @@ if not args.allow_incomplete and result["completed_questions"] != result["planne
 if args.save:
     with args.save.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)
-print(json.dumps({key: val for key, val in result.items() if key != "per_query"}, ensure_ascii=False, indent=2))
+print(
+    json.dumps({key: val for key, val in result.items() if key != "per_query"}, ensure_ascii=False, indent=2)
+)

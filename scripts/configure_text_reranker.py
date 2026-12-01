@@ -16,8 +16,13 @@ KEYS = ("RESEARCH_CROSS_ENCODER_URL", "RESEARCH_CROSS_ENCODER_TOKEN")
 def configure(env_path: Path, token_path: Path, url: str) -> Path:
     parsed = urlparse(url)
     if (
-        parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost")
-        or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/")
+        parsed.scheme != "http"
+        or parsed.hostname not in ("127.0.0.1", "localhost")
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in ("", "/")
     ):
         raise ValueError("文字重排地址必须是无凭据的本机 HTTP 隧道")
     token = token_path.read_text(encoding="utf-8").strip()
@@ -30,7 +35,9 @@ def configure(env_path: Path, token_path: Path, url: str) -> Path:
     lines = text.splitlines(keepends=True)
     seen = set()
     for index, line in enumerate(lines):
-        match = re.match(r"^\s*(?:export\s+)?(RESEARCH_CROSS_ENCODER_URL|RESEARCH_CROSS_ENCODER_TOKEN)\s*=", line)
+        match = re.match(
+            r"^\s*(?:export\s+)?(RESEARCH_CROSS_ENCODER_URL|RESEARCH_CROSS_ENCODER_TOKEN)\s*=", line
+        )
         if match:
             key = match.group(1)
             if key in seen:

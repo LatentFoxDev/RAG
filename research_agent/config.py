@@ -71,7 +71,11 @@ class Settings(BaseSettings):
         return value.rstrip("/")
 
     @field_validator(
-        "ranker_path", "cross_encoder_path", "visual_model_dir", "colsmol_adapter_dir", "colsmol_base_dir",
+        "ranker_path",
+        "cross_encoder_path",
+        "visual_model_dir",
+        "colsmol_adapter_dir",
+        "colsmol_base_dir",
         "multimodal_reranker_path",
     )
     @classmethod
@@ -97,8 +101,13 @@ class Settings(BaseSettings):
             return value
         parsed = urlparse(value)
         if (
-            parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost")
-            or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/")
+            parsed.scheme != "http"
+            or parsed.hostname not in ("127.0.0.1", "localhost")
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in ("", "/")
         ):
             raise ValueError("远程重排地址须为本机 HTTP 地址；远程服务器请通过 SSH 隧道连接。")
         return value.rstrip("/")

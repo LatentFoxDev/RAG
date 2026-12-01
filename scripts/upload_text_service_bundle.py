@@ -30,8 +30,15 @@ def main():
     client = paramiko.SSHClient()
     client.load_host_keys(str(Path.home() / ".ssh" / "known_hosts"))
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
-    client.connect(args.host, port=args.port, username=args.user, password=password,
-                   look_for_keys=False, allow_agent=False, timeout=20)
+    client.connect(
+        args.host,
+        port=args.port,
+        username=args.user,
+        password=password,
+        look_for_keys=False,
+        allow_agent=False,
+        timeout=20,
+    )
     password = None
     local_hash = hashlib.sha256(args.source.read_bytes()).hexdigest()
     with client.open_sftp() as sftp:

@@ -31,13 +31,21 @@ def main():
         for index, color in enumerate(("red", "blue", "green", "yellow")):
             Image.new("RGB", (64, 64), color).save(args.output / f"images/{index}.png")
     barrier()
-    examples = [{"root": args.output, "question": f"Find figure {index}", "label": float(index % 2),
-                 "candidate": {"caption": "fixture", "image": f"images/{index % 4}.png"}}
-                for index in range(world * 4)]
+    examples = [
+        {
+            "root": args.output,
+            "question": f"Find figure {index}",
+            "label": float(index % 2),
+            "candidate": {"caption": "fixture", "image": f"images/{index % 4}.png"},
+        }
+        for index in range(world * 4)
+    ]
     torch.manual_seed(42)
     device = f"cuda:{local}"
     model = load_model(args.model_dir, device, quantized=True, trainable=True)
-    wrapped = DistributedDataParallel(model, device_ids=[local], broadcast_buffers=False, find_unused_parameters=False)
+    wrapped = DistributedDataParallel(
+        model, device_ids=[local], broadcast_buffers=False, find_unused_parameters=False
+    )
     before, count = assert_trainable_synced(model)
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=1e-3)
     sampler = DistributedSampler(examples, num_replicas=world, rank=rank, shuffle=True, seed=42)
@@ -46,8 +54,14 @@ def main():
     if before == after:
         raise RuntimeError("多卡一步训练后适配器没有更新")
     if rank == 0:
-        report = {"synthetic_fixture_only": True, "gpus": world, "adapter_updated": True,
-                  "replicas_identical": True, "trainable_parameters": count, "per_rank": metrics}
+        report = {
+            "synthetic_fixture_only": True,
+            "gpus": world,
+            "adapter_updated": True,
+            "replicas_identical": True,
+            "trainable_parameters": count,
+            "per_rank": metrics,
+        }
         (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report), flush=True)
     barrier()

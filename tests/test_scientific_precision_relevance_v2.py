@@ -16,13 +16,17 @@ def record_fixture():
     plan = {"query_id": 10, "query": "a question", "candidates": candidates}
     nf4 = [r["nf4_score"] for r in candidates]
     bf16 = [float(i) for i in range(40)]
-    saved = {"query_id": 10, "candidate_ids": [r["id"] for r in candidates],
-             "nf4_scores": nf4, "bf16_scores": bf16,
-             "ranking_nf4_20": precision.sorted_by_qwen(candidates, nf4),
-             "ranking_bf16_20": precision.sorted_by_qwen(candidates, bf16),
-             "nf4_ties": precision.score_statistics(nf4), "bf16_ties": precision.score_statistics(bf16)}
-    query = {"query_id": 10, "query": "a question", "gold": {"p0": 2, "p39": 1},
-             "source_documents": ["doc"]}
+    saved = {
+        "query_id": 10,
+        "candidate_ids": [r["id"] for r in candidates],
+        "nf4_scores": nf4,
+        "bf16_scores": bf16,
+        "ranking_nf4_20": precision.sorted_by_qwen(candidates, nf4),
+        "ranking_bf16_20": precision.sorted_by_qwen(candidates, bf16),
+        "nf4_ties": precision.score_statistics(nf4),
+        "bf16_ties": precision.score_statistics(bf16),
+    }
+    query = {"query_id": 10, "query": "a question", "gold": {"p0": 2, "p39": 1}, "source_documents": ["doc"]}
     return plan, saved, query
 
 
@@ -70,7 +74,8 @@ def test_complete_posthoc_evaluation_writes_48_paired_records(tmp_path, monkeypa
     for shard in range(2):
         rows = [{**saved0, "query_id": i} for i in range(48) if i % 2 == shard]
         (output / f"bf16-scores-{shard}.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
     monkeypatch.setattr(relevance, "check", lambda args: ({"script_sha256": "fixture"}, plan))
     monkeypatch.setattr(relevance, "validate_recheck", lambda root, p: None)
     args = Namespace(source=source, output=output, evaluation=evaluation, shards=2)
