@@ -11,6 +11,7 @@ import math
 import os
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
@@ -18,6 +19,9 @@ import httpx
 from research_agent.learning.model import load_ranker
 from research_agent.long_text_embeddings import LONG_MODEL_ID
 from research_agent.retrieval import LexicalSnapshot, candidate_pool, rank_chunks, rank_pool
+
+if TYPE_CHECKING:
+    from .text_vectors import TextVectorIndex
 
 MAX_EMBEDDING_DIMENSION = 65_536
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
@@ -141,6 +145,22 @@ def _read_cache_entry(path: Path, identity: dict) -> list[float]:
         raise EmbeddingError("Embedding 缓存读取失败，请移除损坏缓存后重试") from exc
 
 
+def embedding_batch_size(client: AsyncEmbeddingClient) -> int:
+    # Windowed CPU models may require smaller requests to meet the timeout.
+    return 8 if client.model == LONG_MODEL_ID else 64
+
+
+def _cache_path(cache: Path, identity: dict) -> Path:
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
+    return cache / f"{key}.json"
+
+
+def legacy_cached_embedding(text: str, client: AsyncEmbeddingClient, cache: Path) -> list[float] | None:
+    identity = _cache_identity(client, text)
+    path = _cache_path(cache, identity)
+    return _read_cache_entry(path, identity) if path.is_file() else None
+
+
 async def cached_embeddings(
     texts: list[str],
     client: AsyncEmbeddingClient,
@@ -152,19 +172,17 @@ async def cached_embeddings(
     keys = []
     for text in texts:
         identity = _cache_identity(client, text)
-        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
+        path = _cache_path(cache, identity)
+        key = path.stem
         keys.append(key)
         if key in vectors or key in misses:
             continue
-        path = cache / f"{key}.json"
         if path.exists():
             vectors[key] = _read_cache_entry(path, identity)
         else:
             misses[key] = (text, identity)
     missing_items = list(misses.items())
-    # A long-text vector may contain many model windows; smaller requests keep
-    # CPU inference within the per-request timeout without changing the output.
-    batch_size = 8 if client.model == LONG_MODEL_ID else 64
+    batch_size = embedding_batch_size(client)
     for start in range(0, len(missing_items), batch_size):
         batch = missing_items[start : start + batch_size]
         received = await client.embed([value[0] for _, value in batch])
@@ -242,6 +260,8 @@ async def retrieve_pool(
     rrf_k: int = 60,
     snapshot: LexicalSnapshot | None = None,
     embedding_snapshot: EmbeddingCorpusSnapshot | None = None,
+    vector_index: TextVectorIndex | None = None,
+    project_id: str | None = None,
 ) -> list[dict]:
     """Full-corpus candidates and features shared by serving and offline experiments."""
     rank_chunks("", chunks)
@@ -255,6 +275,10 @@ async def retrieve_pool(
         raise ValueError("rrf_k 必须为 1 至 1000")
     if not query.strip() or not chunks:
         return []
+    if client is not None and vector_index is not None:
+        if project_id is None or embedding_snapshot is not None:
+            raise ValueError("在线向量检索需要课题和 SQLite 索引")
+        return await vector_index.retrieve(project_id, query, chunks, client, candidate_limit, rrf_k)
     scores = None
     if embedding_snapshot is not None and client is None:
         raise EmbeddingError("向量快照需要对应的 Embedding 客户端")
@@ -286,6 +310,9 @@ async def hybrid_retrieve(
     limit: int,
     cache_dir: str | Path,
     ranker_path: str | None = None,
+    *,
+    vector_index: TextVectorIndex | None = None,
+    project_id: str | None = None,
 ) -> list[dict]:
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("检索数量必须是 1 至 100 的整数")
@@ -295,12 +322,21 @@ async def hybrid_retrieve(
         if policy["embedding"] != embedding_identity(client):
             raise EmbeddingError("联合排序模型的 Embedding 指纹与当前配置不匹配，请使用原模型配置或重新训练")
         pool = await retrieve_pool(
-            query, chunks, client, cache_dir, candidate_limit=policy["candidate_limit"], rrf_k=policy["rrf_k"]
+            query,
+            chunks,
+            client,
+            cache_dir,
+            candidate_limit=policy["candidate_limit"],
+            rrf_k=policy["rrf_k"],
+            vector_index=vector_index,
+            project_id=project_id,
         )
         return rank_pool(pool, limit, "linear", model, policy["rerank_limit"])
     if client is None:
         return rank_chunks(query, chunks, limit=limit, ranker_path=ranker_path)
-    pool = await retrieve_pool(query, chunks, client, cache_dir)
+    pool = await retrieve_pool(
+        query, chunks, client, cache_dir, vector_index=vector_index, project_id=project_id
+    )
     return rank_pool(
         pool, limit, "linear" if model else "rrf", model, min(200, max(20, limit * 4)), query=query
     )

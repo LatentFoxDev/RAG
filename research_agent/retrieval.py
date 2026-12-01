@@ -6,6 +6,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 
 from research_agent.learning.model import FEATURE_NAMES, LinearRanker, load_ranker
@@ -156,11 +157,13 @@ def candidate_pool(
     candidate_limit: int = 100,
     rrf_k: int = 60,
     snapshot: LexicalSnapshot | None = None,
+    semantic_lookup: Callable[[list[str]], Mapping[str, float]] | None = None,
 ) -> list[dict]:
     """Compute all features on the full supplied corpus, never the judged subset.
 
     The same function is used by evaluation, training and online inference.
-    Only actual positive-score channel candidates enter the union.
+    Only actual positive-score channel candidates enter the union. A database
+    lookup supplies semantic top-K and cosine scores for BM25 candidates.
     """
     rank_chunks("", chunks)  # Validate provenance without selecting candidates.
     if not isinstance(query, str):
@@ -190,6 +193,9 @@ def candidate_pool(
         return {i: rank for rank, i in enumerate(order, 1)}
 
     lexical_ranks = ranks(lexical)
+    if semantic_lookup is not None:
+        found = semantic_lookup([chunks[i]["id"] for i in lexical_ranks])
+        semantic_scores = [found.get(chunk["id"], 0.0) for chunk in chunks]
     semantic_ranks = ranks(semantic_scores) if semantic_scores is not None else {}
     result = []
     for i in lexical_ranks.keys() | semantic_ranks.keys():

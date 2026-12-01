@@ -57,7 +57,22 @@ class Store:
                     image_sha256 TEXT NOT NULL, token_count INTEGER NOT NULL, dimension INTEGER NOT NULL,
                     compressed_vectors BLOB NOT NULL,
                     PRIMARY KEY(project_id, document_id, page_number, model_id, render_version));
-                PRAGMA user_version=1;
+                CREATE TABLE IF NOT EXISTS text_embedding_models (
+                    id INTEGER PRIMARY KEY,
+                    endpoint TEXT NOT NULL, model TEXT NOT NULL,
+                    dimension INTEGER NOT NULL CHECK(dimension > 0),
+                    UNIQUE(endpoint, model));
+                CREATE TABLE IF NOT EXISTS text_sentence_vectors (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    model_id INTEGER NOT NULL REFERENCES text_embedding_models(id) ON DELETE CASCADE,
+                    sentence_id TEXT NOT NULL,
+                    parent_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    document_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    text_sha256 TEXT NOT NULL, embedding BLOB NOT NULL,
+                    PRIMARY KEY(project_id, model_id, sentence_id));
+                CREATE INDEX IF NOT EXISTS text_vectors_parent ON text_sentence_vectors(parent_id);
+                CREATE INDEX IF NOT EXISTS text_vectors_document ON text_sentence_vectors(document_id);
+                PRAGMA user_version=2;
             """)
 
     @contextmanager

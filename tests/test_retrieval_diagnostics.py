@@ -47,10 +47,10 @@ def test_diagnostic_filters_sources_and_never_crosses_projects(tmp_path):
 
 
 def test_diagnostic_vector_and_rrf_use_real_scoring_path_with_offline_vectors(tmp_path, monkeypatch):
-    async def vectors(texts, client, cache_dir):
-        return [[1.0, 0.0]] + [[1.0, 0.0] if "alpha" in text else [0.0, 1.0] for text in texts[1:]]
+    async def vectors(self, texts):
+        return [[1.0, 0.0] if "alpha" in text or "\n" not in text else [0.0, 1.0] for text in texts]
 
-    monkeypatch.setattr("research_agent.semantic.cached_embeddings", vectors)
+    monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", vectors)
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
@@ -74,10 +74,10 @@ def test_diagnostic_vector_and_rrf_use_real_scoring_path_with_offline_vectors(tm
 def test_local_embedding_warns_about_truncation_only_when_semantic_used(tmp_path, monkeypatch):
     from research_agent.local_embeddings import MODEL_ID
 
-    async def vectors(texts, client, cache_dir):
+    async def vectors(self, texts):
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr("research_agent.semantic.cached_embeddings", vectors)
+    monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", vectors)
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
@@ -99,10 +99,10 @@ def test_local_embedding_warns_about_truncation_only_when_semantic_used(tmp_path
 def test_windowed_embedding_diagnostic_reports_pooling_limit(tmp_path, monkeypatch):
     from research_agent.long_text_embeddings import LONG_MODEL_ID
 
-    async def vectors(texts, client, cache_dir):
+    async def vectors(self, texts):
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr("research_agent.semantic.cached_embeddings", vectors)
+    monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", vectors)
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,

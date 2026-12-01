@@ -47,13 +47,13 @@ def test_pdf_sections_inherit_across_pages_and_keep_original_offsets():
 
 
 def test_search_scores_sentences_and_expands_to_citable_paragraph_group(tmp_path, monkeypatch):
-    async def embeddings(texts, client, cache_dir):
-        assert len(texts) == 3
-        assert all("消融实验" in text for text in texts[1:])
-        assert all(not ("基线" in text and "下降" in text) for text in texts[1:])
-        return [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
+    async def embeddings(self, texts):
+        passages = [text for text in texts if "\n" in text]
+        assert all("消融实验" in text for text in passages)
+        assert all(not ("基线" in text and "下降" in text) for text in passages)
+        return [[0.0, 1.0] if "基线" in text else [1.0, 0.0] for text in texts]
 
-    monkeypatch.setattr("research_agent.semantic.cached_embeddings", embeddings)
+    monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", embeddings)
     app = create_app(
         Settings(
             _env_file=None,

@@ -48,7 +48,7 @@ RESEARCH_MODEL_JSON_MODE=true
 | `frontend/` | React + TypeScript 工作台与浏览器测试 |
 | `research_agent/api.py` | FastAPI 接口、访问控制与请求处理 |
 | `research_agent/documents.py`、`structured_chunks.py` | 文档解析、章节与段落切分、来源定位 |
-| `research_agent/retrieval.py`、`semantic.py` | BM25、语义检索、向量缓存与混合排序 |
+| `research_agent/retrieval.py`、`semantic.py`、`text_vectors.py` | BM25、SQLite 文本向量检索与混合排序 |
 | `research_agent/unified_retrieval.py` | 文字与页面视觉候选融合 |
 | `research_agent/workflow.py`、`db.py` | LangGraph 调研流程、SQLite 存储与审计 |
 | `research_agent/learning/`、`scripts/` | 训练、评估与运维命令 |

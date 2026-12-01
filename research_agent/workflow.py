@@ -14,6 +14,7 @@ from .llm import BudgetExceeded, ModelClient, ModelError
 from .neural_ranker import NeuralRankerError
 from .schemas import AnalysisOutput, PlanOutput, ReportOutput, ReviewOutput
 from .semantic import AsyncEmbeddingClient, EmbeddingError, hybrid_retrieve
+from .text_vectors import TextVectorIndex
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,7 @@ class ResearchEngine:
         self.store, self.model, self.settings = store, model, settings
         self.tasks: dict[str, asyncio.Task] = {}
         self.semaphore = asyncio.Semaphore(settings.max_concurrent_runs)
+        self.text_vectors = TextVectorIndex(store)
         self.embedding = (
             AsyncEmbeddingClient(
                 settings.embedding_base_url,
@@ -125,6 +127,19 @@ class ResearchEngine:
             if settings.embedding_base_url and settings.embedding_model
             else None
         )
+
+    async def index_document_text(self, project_id, document_id):
+        from .structured_chunks import search_sentences
+
+        if self.embedding is None:
+            return
+        chunks = [c for c in self.store.list(project_id, "chunk") if c["document_id"] == document_id]
+        sentences, _ = search_sentences(chunks)
+        try:
+            await self.text_vectors.ensure(project_id, sentences, self.embedding)
+        except EmbeddingError as exc:
+            # The document is already durable. A later semantic query can retry the missing batches.
+            logger.warning("资料向量暂未完成入库：%s", exc)
 
     async def retrieve(self, project_id, query, limit=8, *, skip_cross_encoder=False):
         from .structured_chunks import expand_sentence_hits, search_sentences
@@ -140,6 +155,8 @@ class ResearchEngine:
             limit=100,
             cache_dir=self.settings.data_dir / "embedding_cache",
             ranker_path=self.settings.ranker_path or None,
+            vector_index=self.text_vectors,
+            project_id=project_id,
         )
         if text_reranker and self.settings.cross_encoder_url and candidates:
             from .neural_ranker import rerank_remote

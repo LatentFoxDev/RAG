@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from time import perf_counter
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -339,12 +339,18 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
     async def demo():
         return {"project_id": seed_demo(store)}
 
+    def queue_document_text_index(pid: str, document: dict, background: BackgroundTasks):
+        if engine.embedding is not None:
+            background.add_task(engine.index_document_text, pid, document["id"])
+        return document
+
     @app.post("/api/projects/{pid}/documents", status_code=201)
-    async def create_document(pid: str, data: DocumentCreate):
-        return add_document(store, pid, data.model_dump())
+    async def create_document(pid: str, data: DocumentCreate, background: BackgroundTasks):
+        document = add_document(store, pid, data.model_dump())
+        return queue_document_text_index(pid, document, background)
 
     @app.post("/api/projects/{pid}/documents/upload", status_code=201)
-    async def upload(pid: str, file: UploadFile = File(...)):
+    async def upload(pid: str, background: BackgroundTasks, file: UploadFile = File(...)):
         from .documents import parse_document
 
         store.project(pid)
@@ -355,7 +361,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         parsed = await asyncio.to_thread(
             parse_document, file.filename or "document.txt", raw, allow_image_only=True
         )
-        return add_document(
+        document = add_document(
             store,
             pid,
             dict(
@@ -369,14 +375,15 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             pdf_data=raw if parsed.kind == "pdf" else None,
             pdf_pages=parsed.pdf_pages if parsed.kind == "pdf" else None,
         )
+        return queue_document_text_index(pid, document, background)
 
     @app.post("/api/projects/{pid}/documents/import", status_code=201)
-    async def import_url(pid: str, data: URLInput):
+    async def import_url(pid: str, data: URLInput, background: BackgroundTasks):
         from .sources import fetch_document
 
         store.project(pid)
         parsed = await fetch_document(data.url)
-        return add_document(
+        document = add_document(
             store,
             pid,
             dict(
@@ -389,6 +396,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 year=parsed.metadata.get("year"),
             ),
         )
+        return queue_document_text_index(pid, document, background)
 
     @app.post("/api/projects/{pid}/search")
     async def search(pid: str, data: QueryInput):
@@ -814,6 +822,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             sentences,
             engine.embedding if data.mode != "bm25" else None,
             settings.data_dir / "embedding_cache",
+            vector_index=engine.text_vectors,
+            project_id=pid,
         )
         results = expand_sentence_hits(rank_pool(pool, 100, data.mode), parents, data.limit)
         if data.mode == "bm25":
@@ -821,7 +831,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 result["semantic_score"] = None
         warnings = [
             "诊断展示各路召回及融合，未应用配置的学习排序器或 CrossEncoder。",
-            "单次耗时含缓存与接口开销，不代表正式性能基准。",
+            "单次耗时包含向量查询和接口开销，仅供本次参考。",
         ]
         if data.mode != "bm25" and settings.embedding_model == MODEL_ID:
             warnings.append("本地 MiniLM 最多使用每段前 128 个 token（含特殊 token），后续文本不会进入向量。")
