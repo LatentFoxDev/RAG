@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import __version__
+from . import PROJECT_NAME, __version__
 from .claim_evidence_audit import list_claim_evidence_audits, review_claim_evidence, review_context
 from .comparison import compare_documents
 from .config import Settings
@@ -74,7 +74,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         await asyncio.gather(timer, return_exceptions=True)
         await engine.close()
 
-    app = FastAPI(title="科研调研工作台", version=__version__, lifespan=lifespan)
+    app = FastAPI(title=f"{PROJECT_NAME} 科研工作台", version=__version__, lifespan=lifespan)
     app.state.store, app.state.engine, app.state.settings = store, engine, settings
     app.state.visual_encoder = None
     app.state.colsmol_encoder = None

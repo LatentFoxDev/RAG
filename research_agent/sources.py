@@ -20,6 +20,7 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 
 import httpx
 
+from . import PROJECT_NAME, __version__
 from .documents import MAX_DOCUMENT_BYTES, DocumentError, ParsedDocument, decode_text, parse_document
 
 MAX_RESPONSE_BYTES = MAX_DOCUMENT_BYTES
@@ -147,7 +148,7 @@ async def _download(url: str, max_bytes: int) -> _Fetched:
                     follow_redirects=False,
                     timeout=httpx.Timeout(10, connect=5, pool=5),
                     headers={
-                        "User-Agent": "ResearchAgent/0.1 (public-document-reader)",
+                        "User-Agent": f"{PROJECT_NAME}/{__version__} (public-document-reader)",
                         "Accept-Encoding": "identity",
                     },
                 ) as client:

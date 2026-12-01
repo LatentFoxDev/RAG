@@ -51,7 +51,7 @@ export async function api<T>(
     return (await response.json()) as T;
   } catch (error) {
     if (error instanceof TypeError)
-      throw new ApiError('无法连接本地服务。请确认 ResearchAgent 后端已启动，然后重试。', 0);
+      throw new ApiError('无法连接本地服务。请确认 RAG 后端已启动，然后重试。', 0);
     throw error;
   }
 }

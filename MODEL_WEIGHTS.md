@@ -1,11 +1,11 @@
-# ResearchAgent 模型权重备份
+# RAG 模型权重备份
 
 权重随本仓库的 `model-weights-20261122` Release 提供。分卷保留了原始文件字节和目录结构。`weights-manifest.json` 记录各分卷与文件的 SHA-256。
 
-从仓库根目录运行以下命令。也可以从 Release 页面下载清单与所有 `researchagent-weights.tar.part-*` 文件，将它们放入同一个目录。
+从仓库根目录运行以下命令。也可以从 Release 页面按原资产文件名下载清单与所有 `researchagent-weights.tar.part-*` 文件，将它们放入同一个目录。
 
 ```powershell
-gh release download model-weights-20261122 -R Humingyi101/ResearchAgent --pattern 'weights-manifest.json' --pattern 'researchagent-weights.tar.part-*' --dir .model-release
+gh release download model-weights-20261122 --pattern 'weights-manifest.json' --pattern 'researchagent-weights.tar.part-*' --dir .model-release
 python scripts/restore_model_weights.py .model-release
 ```
 

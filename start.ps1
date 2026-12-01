@@ -7,7 +7,7 @@ if (-not (Test-Path -LiteralPath $pythonPath)) {
 }
 Push-Location -LiteralPath $projectRoot
 try {
-    Write-Host "科研工作台即将启动：http://127.0.0.1:$Port （Ctrl+C 停止）"
+    Write-Host "RAG 科研工作台即将启动：http://127.0.0.1:$Port （Ctrl+C 停止）"
     & $pythonPath -m research_agent.cli --port $Port
     if ($LASTEXITCODE -ne 0) { throw '服务启动失败，请查看上方错误。' }
 } finally {

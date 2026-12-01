@@ -1,4 +1,4 @@
-"""Restore and verify the contents of the ResearchAgent model release."""
+"""Restore and verify the contents of the RAG model release."""
 
 import argparse
 import hashlib
@@ -8,7 +8,6 @@ import re
 import tarfile
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
-
 
 CHUNK_SIZE = 4 * 1024 ** 2
 PART_PATTERN = re.compile(r'researchagent-weights\.tar\.part-\d{3}')
@@ -126,7 +125,7 @@ def restore(bundle, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path, help='Directory containing the manifest and all release parts')
-    parser.add_argument('--root', type=Path, default=Path.cwd(), help='ResearchAgent project directory')
+    parser.add_argument('--root', type=Path, default=Path.cwd(), help='RAG project directory')
     args = parser.parse_args()
     restore(args.bundle.resolve(), args.root.resolve())
 

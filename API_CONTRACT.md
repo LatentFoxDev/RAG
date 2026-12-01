@@ -1,4 +1,4 @@
-# API contract (implementation target)
+# RAG API 契约
 
 Base `/api`. JSON UTF-8. All IDs are strings. All times are ISO UTC. Error responses `{detail: string}`. Auth is optional local bearer token set in env; browser stores token in sessionStorage. No API secrets returned by server. CORS localhost only. Frontend served from `frontend/dist` by backend in production.
 

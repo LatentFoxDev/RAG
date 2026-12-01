@@ -3,9 +3,9 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "research-agent-workbench"
+name = "rag"
 version = "0.1.0"
-description = "Evidence-grounded research workbench with persistent topic memory"
+description = "Retrieval-augmented question answering workbench for research papers"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "httpx>=0.27,<1",
@@ -22,6 +22,7 @@ multimodal = ["torch>=2.6,<3", "transformers>=5.15,<5.16", "sentence-transformer
 multimodal-quantization = ["bitsandbytes>=0.48.2,<0.49", "accelerate>=1,<2"]
 
 [project.scripts]
+rag = "research_agent.cli:main"
 research-agent = "research_agent.cli:main"
 
 [tool.setuptools.packages.find]

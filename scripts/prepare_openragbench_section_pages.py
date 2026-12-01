@@ -70,7 +70,7 @@ def main():
         if old_path.is_file():
             raw = old_path.read_bytes()
         else:
-            request = urllib.request.Request(f"{BASE}/{name}", headers={"User-Agent": "ResearchAgent-RAG-Evaluation/1.0"})
+            request = urllib.request.Request(f"{BASE}/{name}", headers={"User-Agent": "RAG-Evaluation/1.0"})
             with urllib.request.urlopen(request, timeout=60) as response:
                 raw = response.read(5_000_001)
         git_hash = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()

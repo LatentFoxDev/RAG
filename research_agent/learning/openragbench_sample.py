@@ -87,7 +87,7 @@ def download_pdf(url: str) -> tuple[bytes, int]:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or parsed.hostname != "arxiv.org" or not parsed.path.startswith("/pdf/"):
         raise ValueError("原始 PDF 地址不在允许范围内")
-    request = urllib.request.Request(url, headers={"User-Agent": "ResearchAgent-RAG-Evaluation/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "RAG-Evaluation/1.0"})
     with urllib.request.urlopen(request, timeout=60) as response:
         final = urllib.parse.urlparse(response.geturl())
         if final.scheme != "https" or final.hostname not in {"arxiv.org", "export.arxiv.org"}:

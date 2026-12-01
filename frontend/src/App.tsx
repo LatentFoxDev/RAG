@@ -295,7 +295,7 @@ export default function App() {
           <span className="brand-mark">
             <Search size={18} />
           </span>
-          <span>科研检索</span>
+          <span>RAG</span>
         </a>
         <button
           className="mobile-close icon-button"

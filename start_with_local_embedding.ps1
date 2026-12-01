@@ -62,7 +62,7 @@ try {
     # A non-secret placeholder overrides any key in .env even in Windows PowerShell 5,
     # where setting an environment variable to an empty string removes it.
     $env:RESEARCH_EMBEDDING_API_KEY = 'local-unused'
-    Write-Host "科研工作台即将启动：http://127.0.0.1:$Port （Ctrl+C 停止）"
+    Write-Host "RAG 科研工作台即将启动：http://127.0.0.1:$Port （Ctrl+C 停止）"
     & $workbenchPython -m research_agent.cli --port $Port
     if ($LASTEXITCODE -ne 0) { throw '工作台启动失败，请查看上方错误。' }
 } finally {

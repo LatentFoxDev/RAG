@@ -69,7 +69,7 @@ try {
     $env:RESEARCH_VISUAL_DEVICE = $Device
     $env:RESEARCH_COLSMOL_ADAPTER_DIR = $adapterDir
     $env:RESEARCH_COLSMOL_BASE_DIR = $baseDir
-    Write-Host "科研工作台（多模态检索）：http://127.0.0.1:$Port （Ctrl+C 停止）"
+    Write-Host "RAG 科研工作台（多模态检索）：http://127.0.0.1:$Port （Ctrl+C 停止）"
     & $python -m research_agent.cli --port $Port
     if ($LASTEXITCODE -ne 0) { throw '工作台启动失败，请查看上方错误。' }
 } finally {

@@ -1,6 +1,8 @@
 import html
 from io import BytesIO
 
+from . import PROJECT_NAME
+
 
 def export_report(report: dict, format: str) -> tuple[bytes, str, str]:
     body, title = report["body"], report["title"]
@@ -51,7 +53,7 @@ def export_report(report: dict, format: str) -> tuple[bytes, str, str]:
             "Heading", parent=style, fontSize=15, leading=22, spaceBefore=12, spaceAfter=8
         )
         output = BytesIO()
-        doc = SimpleDocTemplate(output, title=title, author="ResearchAgent", leftMargin=42, rightMargin=42)
+        doc = SimpleDocTemplate(output, title=title, author=PROJECT_NAME, leftMargin=42, rightMargin=42)
         story = []
         for line in body.splitlines():
             if not line:

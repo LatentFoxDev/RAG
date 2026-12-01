@@ -27,7 +27,7 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=False)
     files = {}
     for name, expected in FILES.items():
-        request = urllib.request.Request(f"{BASE}/{name}", headers={"User-Agent": "ResearchAgent-evaluation/1.0"})
+        request = urllib.request.Request(f"{BASE}/{name}", headers={"User-Agent": "RAG-Evaluation/1.0"})
         with urllib.request.urlopen(request, timeout=60) as response:
             payload = response.read(5_000_001)
         if len(payload) > 5_000_000 or git_blob_sha(payload) != expected:

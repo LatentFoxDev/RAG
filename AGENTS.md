@@ -1,4 +1,4 @@
-# ResearchAgent
+# RAG
 
 Use Simplified Chinese for product copy and documentation. Work only inside this project. Preserve sibling projects and existing user data. Do not log API credentials. Keep production responses distinct from explicitly labelled demo fixtures. Every citation must reference stored source text; absence of an API key must never silently produce invented research.
 
