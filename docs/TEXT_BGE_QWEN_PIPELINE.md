@@ -6,7 +6,7 @@
 
 ```text
 用户提问
-  ├─ BM25 + 文字向量 → RRF → 最多 100 条文字候选
+  ├─ Chunk BM25 + Chunk 语义向量 → 按 Chunk ID 做 RRF → 最多 100 个 Chunk 候选
   │                              ↓
   │              QASPER 微调 BGE CrossEncoder 文字重排
   └─ ColSmol 检索 PDF 页面；附图时还可用 SigLIP 检索页面
@@ -43,7 +43,7 @@ RESEARCH_CROSS_ENCODER_URL=http://127.0.0.1:18895
 RESEARCH_CROSS_ENCODER_TOKEN=填写文字重排服务令牌
 ```
 
-如果同时配置 URL 和 `RESEARCH_CROSS_ENCODER_PATH`，优先远程服务。未配置 URL 时仍可通过 `RESEARCH_CROSS_ENCODER_PATH` 使用本地模型；两者均为空时文字检索不做 CrossEncoder 重排。远程服务令牌可与已部署的本机 Qwen 隧道令牌相同，但仍应单独显式配置。
+如果同时配置 URL 和 `RESEARCH_CROSS_ENCODER_PATH`，优先远程服务。未配置 URL 时仍可通过 `RESEARCH_CROSS_ENCODER_PATH` 使用本地模型；主文字混合检索有候选时需要配置其中一项。统一检索默认在重排不可用时返回错误。显式启用 `RESEARCH_CROSS_ENCODER_ALLOW_FALLBACK` 后才会返回带告警的召回结果。远程服务令牌可与已部署的本机 Qwen 隧道令牌相同，但仍应单独显式配置。
 
 这次服务器代码位于 `/aiarena/gpfs/ResearchAgent-text-reranker-20261102-v2/project`；它使用原先 QASPER 随机负例模型目录 `/aiarena/gpfs/ResearchAgent-QASPER-SPIQA-20261102-v1/qasper-domain-runs-v1/train-random/model`。服务器先设置 `RESEARCH_RERANK_SERVICE_TOKEN`，然后用安装好 PyTorch、Transformers 和 Sentence Transformers 的环境运行：
 

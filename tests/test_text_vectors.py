@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from research_agent.api import create_app
 from research_agent.config import Settings
 from research_agent.semantic import AsyncEmbeddingClient, EmbeddingError, cached_embeddings
-from research_agent.structured_chunks import search_sentences
 from research_agent.workflow import add_document
 
 
@@ -19,7 +18,7 @@ def settings(path, model="fixture"):
     )
 
 
-def test_import_persists_sentence_vectors_and_restart_only_embeds_the_query(tmp_path, monkeypatch):
+def test_import_persists_chunk_vectors_and_restart_only_embeds_the_query(tmp_path, monkeypatch):
     calls = []
 
     async def embed(self, texts):
@@ -44,12 +43,15 @@ def test_import_persists_sentence_vectors_and_restart_only_embeds_the_query(tmp_
         assert other.status_code == 201
         with app.state.store.connect() as conn:
             rows = conn.execute(
-                "SELECT document_id, parent_id, length(embedding) FROM text_sentence_vectors WHERE project_id=?",
+                "SELECT document_id, chunk_id, length(embedding) FROM text_chunk_vectors WHERE project_id=?",
                 (pid,),
             ).fetchall()
-        assert len(rows) == 2
+        assert len(rows) == 1
         assert all(row[0] == paper.json()["id"] and row[2] == 8 for row in rows)
-        assert len(calls) == 3
+        assert calls == [
+            "Paper\nThe background is irrelevant. The target result is cited.",
+            "Other\nThe other target must stay out of this project.",
+        ]
 
     assert not (tmp_path / "embedding_cache").exists()
     calls.clear()
@@ -62,12 +64,13 @@ def test_import_persists_sentence_vectors_and_restart_only_embeds_the_query(tmp_
             assert response.status_code == 200, response.text
             (result,) = response.json()["results"]
             assert result["id"] == rows[0][1]
-            assert result["matched_sentence"] == "The target result is cited."
+            assert result["text"] == "The background is irrelevant. The target result is cited."
+            assert "matched_sentence" not in result
             assert result["semantic_score"] == 1
         assert calls == ["question one", "question two"]
         with reopened.state.store.connect() as conn:
             conn.execute("DELETE FROM records WHERE id=?", (paper.json()["id"],))
-            assert conn.execute("SELECT DISTINCT project_id FROM text_sentence_vectors").fetchall() == [
+            assert conn.execute("SELECT DISTINCT project_id FROM text_chunk_vectors").fetchall() == [
                 (second,)
             ]
 
@@ -80,15 +83,17 @@ def test_preexisting_documents_reuse_legacy_cache_and_retry_missing_vectors(tmp_
     add_document(
         store,
         pid,
-        {"title": "Paper", "content": "Legacy cached sentence. Pending missing sentence."},
+        {
+            "title": "Paper",
+            "content": "# Background\n\nLegacy cached passage.\n\n# Results\n\nPending missing passage.",
+        },
     )
-    sentences, _ = search_sentences(store.list(pid, "chunk"))
-    assert len(sentences) == 2
-    legacy_text, missing_text = [sentence["title"] + "\n" + sentence["text"] for sentence in sentences]
+    chunks = store.list(pid, "chunk")
+    assert len(chunks) == 2
+    legacy_text, missing_text = [chunk["title"] + "\n" + chunk["text"] for chunk in chunks]
     with store.connect() as conn:
-        conn.execute("DROP TABLE text_sentence_vectors")
-        conn.execute("DROP TABLE text_embedding_models")
-        conn.execute("PRAGMA user_version=1")
+        conn.execute("DROP TABLE text_chunk_vectors")
+        conn.execute("PRAGMA user_version=2")
 
     calls = Counter()
 
@@ -109,13 +114,13 @@ def test_preexisting_documents_reuse_legacy_cache_and_retry_missing_vectors(tmp_
         data = {"query": "question", "mode": "vector"}
         assert client.post(route, json=data).status_code == 503
         with app.state.store.connect() as conn:
-            assert conn.execute("SELECT COUNT(*) FROM text_sentence_vectors").fetchone() == (0,)
+            assert conn.execute("SELECT COUNT(*) FROM text_chunk_vectors").fetchone() == (0,)
         response = client.post(route, json=data)
         assert response.status_code == 200, response.text
-        assert response.json()["results"][0]["matched_sentence"] == "Legacy cached sentence."
+        assert response.json()["results"][0]["text"] == "Legacy cached passage."
         assert client.post(route, json=data).status_code == 200
         assert calls == {"question": 3, missing_text: 2}
 
     assert list((tmp_path / "embedding_cache").iterdir()) == locations
     with app.state.store.connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM text_sentence_vectors").fetchone() == (2,)
+        assert conn.execute("SELECT COUNT(*) FROM text_chunk_vectors").fetchone() == (2,)

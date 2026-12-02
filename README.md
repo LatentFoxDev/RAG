@@ -36,7 +36,7 @@ RESEARCH_MODEL_JSON_MODE=true
 ## 使用流程
 
 1. 在“资料库”导入 PDF、Word、Markdown 或 TXT。新导入的 PDF 按页保留章节路径，在同页同节内按自然段组织原文。标题可随章节跨页延续。
-2. 在“检索问答”输入问题。BM25 和已启用的语义检索按句打分，命中后返回该句所在的段落上下文。启用多模态后，PDF 页面也可以通过独立的视觉检索参与候选融合。
+2. 在“检索问答”输入问题。BM25 和已启用的语义检索都给完整的 Chunk 打分。两路按 Chunk ID 融合排名，主文字混合检索再用 BGE 重排，随后按 Chunk ID 取回原文及定位。启用多模态后，PDF 页面也可以通过独立的视觉检索参与候选融合。
 3. 点击“根据这些结果回答”。生成复用本批候选，选中引用后可展开原页。配置视觉回答模型时，命中的论文页也可作为生成输入。
 
 [使用指南](docs/USER_GUIDE.md)介绍多模态启动、问答与高级工具。[文档目录](docs/README.md)收录 API、训练方法、评测和历史实验。
@@ -48,7 +48,7 @@ RESEARCH_MODEL_JSON_MODE=true
 | `frontend/` | React + TypeScript 工作台与浏览器测试 |
 | `research_agent/api.py` | FastAPI 接口、访问控制与请求处理 |
 | `research_agent/documents.py`、`structured_chunks.py` | 文档解析、章节与段落切分、来源定位 |
-| `research_agent/retrieval.py`、`semantic.py`、`text_vectors.py` | BM25、SQLite 文本向量检索与混合排序 |
+| `research_agent/retrieval.py`、`lexical_index.py`、`text_vectors.py` | SQLite 倒排索引、Chunk 向量与混合排序 |
 | `research_agent/unified_retrieval.py` | 文字与页面视觉候选融合 |
 | `research_agent/workflow.py`、`db.py` | LangGraph 调研流程、SQLite 存储与审计 |
 | `research_agent/learning/`、`scripts/` | 训练、评估与运维命令 |
@@ -73,4 +73,4 @@ npm run test:e2e
 
 ## 数据与边界
 
-默认仅监听本机，数据保存在仓库根目录的 `data/`，模型配置保存在服务端 `.env`。扫描 PDF 可参与页面视觉检索，文字检索需要 OCR 文字层。更多信息见[备份与使用边界](docs/USER_GUIDE.md#数据与边界)和 [API 契约](API_CONTRACT.md)。
+默认仅监听本机，数据保存在仓库根目录的 `data/`，模型配置保存在服务端 `.env`。新导入的 PDF 需要有可提取的文字层，纯扫描 PDF 可以先做 OCR。更多信息见[备份与使用边界](docs/USER_GUIDE.md#数据与边界)和 [API 契约](API_CONTRACT.md)。

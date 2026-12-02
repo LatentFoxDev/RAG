@@ -20,7 +20,7 @@ POST /projects/{id}/documents/upload multipart file -> Document
 POST /projects/{id}/documents/import {url} -> Document
 POST /projects/{id}/search {query,limit?:number} -> {results:[{title,url,authors,year,abstract,doi}],provider}
 POST /projects/{id}/retrieve {query,limit?:number} -> {results:[{id,document_id,title,text,locator,score}]}
-POST /projects/{id}/retrieve/diagnose {query,limit?,mode:'bm25'|'vector'|'rrf',document_ids?:string[],year_from?:number,year_to?:number} -> {results,trace:{mode,corpus_chunks,candidate_count,document_count,elapsed_ms,warnings}}. Document IDs must belong to the current project, and year boundaries are inclusive; unknown publication years are excluded when a year filter is used. Vector/RRF require configured Embedding; failures never silently fall back. Diagnostics show channel candidates and fusion, without the configured learned reranker. Timing includes embedding API and SQLite lookup overhead.
+POST /projects/{id}/retrieve/diagnose {query,limit?,mode:'bm25'|'vector'|'rrf',document_ids?:string[],year_from?:number,year_to?:number} -> {results,trace:{mode,corpus_chunks,scored_unit:'chunk',candidate_count,document_count,elapsed_ms,warnings}}. Document IDs must belong to the current project, and year boundaries are inclusive; unknown publication years are excluded when a year filter is used. Vector/RRF require configured Embedding; failures never silently fall back. Diagnostics show channel candidates and fusion, without the configured learned reranker. Timing includes embedding API and SQLite lookup overhead.
 
 Claim {id,project_id,run_id,text,status:'supported'|'partial'|'contradicted'|'insufficient'|'unreviewed',reason,evidence:[{document_id,chunk_id,quote,locator}],reviewed_by:'model'|'human'|'none',created_at}
 Newly bound evidence optionally includes `chunk_span:{start,end,offset_basis:'unicode_codepoints_0based_half_open',match_count}`. Offsets refer to the stored chunk text, not PDF pixel coordinates. The returned quote is the exact source substring; `match_count > 1` means the excerpt occurs multiple times and the first match is identified. Existing saved evidence can omit the field.
@@ -60,7 +60,7 @@ Unified retrieval: `POST /projects/{id}/retrieve/unified` accepts `{query?:strin
 
 统一检索的 PDF 页候选可带 `text_evidence:[{chunk_id,locator,quote}]`，按文字排名保留同页最多三段不同的命中原文。每页在文字榜只计一次名次，已有 `quote`、`chunk_id` 和 `chunk_locator` 仍指向排名最高的片段。重排和答复均可以读取这些片段。答复的页面来源也可带 `text_evidence`，它与 `text` 中的页级上下文合计最多 3000 个字符。
 
-文字候选可带 `section_path`、`matched_sentence` 与 `match_span`。`match_span` 使用保存的文本块内从零开始的 Unicode 字符区间 `[start,end)`。句子用于评分，引用使用保存的段落块及原页定位。搜索诊断的 `corpus_chunks` 统计段落块，`corpus_sentences` 统计实际参与评分的句子级片段。
+BM25 和语义召回以已保存的 Chunk（文字片段）为单位，按 Chunk ID 融合排名并取回原文及定位。文字候选可带 `section_path`，旧版检索快照仍可能带 `matched_sentence` 与 `match_span`。搜索诊断用 `scored_unit:"chunk"` 标识评分单位，`corpus_chunks` 统计筛选后的 Chunk。主文字混合检索有候选时执行 BGE 重排。仅统一检索可通过 `RESEARCH_CROSS_ENCODER_ALLOW_FALLBACK=true` 显式允许重排失败后继续，并返回告警。
 
 ### Reuse the inspected retrieval batch
 

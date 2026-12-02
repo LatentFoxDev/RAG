@@ -46,27 +46,37 @@ def test_pdf_sections_inherit_across_pages_and_keep_original_offsets():
         assert parsed.content[start - 1 : end] == chunk["text"]
 
 
-def test_search_scores_sentences_and_expands_to_citable_paragraph_group(tmp_path, monkeypatch):
+def test_all_text_channels_score_and_return_the_original_chunk(tmp_path, monkeypatch):
+    text = "基线在数据集甲上评估。\n\n关闭模块后准确率下降三个百分点。"
+    embedding_calls, rerank_calls = [], []
+
     async def embeddings(self, texts):
-        passages = [text for text in texts if "\n" in text]
-        assert all("消融实验" in text for text in passages)
-        assert all(not ("基线" in text and "下降" in text) for text in passages)
-        return [[0.0, 1.0] if "基线" in text else [1.0, 0.0] for text in texts]
+        embedding_calls.extend(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    def rerank(query, candidates, *_):
+        rerank_calls.append(query)
+        (hit,) = candidates
+        assert hit["text"] == text
+        assert hit["bm25_rank"] == hit["semantic_rank"] == 1
+        return [{**hit, "neural_score": 0.8, "neural_model": "fixture"}]
 
     monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", embeddings)
+    monkeypatch.setattr("research_agent.neural_ranker.rerank_remote", rerank)
     app = create_app(
         Settings(
             _env_file=None,
             data_dir=tmp_path,
             embedding_base_url="http://localhost:1234/v1",
             embedding_model="fixture",
+            cross_encoder_url="http://127.0.0.1:18895",
+            cross_encoder_token="fixture-token",
         )
     )
     with TestClient(app) as client:
         project = client.post("/api/projects", json={"title": "实验", "question": "准确率下降多少"}).json()[
             "id"
         ]
-        text = "基线在数据集甲上评估。\n\n关闭模块后准确率下降三个百分点。"
         response = client.post(
             f"/api/projects/{project}/documents",
             json={
@@ -82,10 +92,10 @@ def test_search_scores_sentences_and_expands_to_citable_paragraph_group(tmp_path
             assert diagnosis.status_code == 200, diagnosis.text
             data = diagnosis.json()
             assert data["trace"]["corpus_chunks"] == 1
-            assert data["trace"]["corpus_sentences"] == 2
+            assert data["trace"]["scored_unit"] == "chunk"
             (hit,) = data["results"]
             assert hit["section_path"] == ["实验", "消融实验"]
-            assert hit["matched_sentence"] == "关闭模块后准确率下降三个百分点。"
+            assert "matched_sentence" not in hit
             assert hit["text"] == text
             assert app.state.store.get(project, "chunk", hit["id"])["text"] == text
         result = client.post(f"/api/projects/{project}/retrieve/unified", json={"query": "下降三个百分点"})
@@ -97,6 +107,10 @@ def test_search_scores_sentences_and_expands_to_citable_paragraph_group(tmp_path
         assert sources[0]["text"] == text
         assert sources[0]["section_path"] == ["实验", "消融实验"]
         assert_sources_unchanged(app.state.store, project, sources)
+        again = client.post(f"/api/projects/{project}/retrieve", json={"query": "下降三个百分点"})
+        assert again.status_code == 200, again.text
+        assert rerank_calls == ["下降三个百分点", "下降三个百分点"]
+        assert embedding_calls == [f"论文\n{text}", "准确率变化", *rerank_calls]
 
 
 def test_legacy_record_keeps_the_same_id_and_verbatim_text(tmp_path):
@@ -124,5 +138,5 @@ def test_legacy_record_keeps_the_same_id_and_verbatim_text(tmp_path):
         assert response.status_code == 200, response.text
         (hit,) = response.json()["results"]
         assert hit["id"] == record["id"]
-        assert hit["matched_sentence"] == "We measured zirconium at 91.5 percent."
+        assert "matched_sentence" not in hit
         assert hit["text"] == text

@@ -10,6 +10,7 @@ from langgraph.types import Command, interrupt
 
 from .db import NotFoundError, Store, now
 from .evidence import bind_evidence, grounded_text, render_report, source_scope
+from .lexical_index import read_lexical
 from .llm import BudgetExceeded, ModelClient, ModelError
 from .neural_ranker import NeuralRankerError
 from .schemas import AnalysisOutput, PlanOutput, ReportOutput, ReviewOutput
@@ -129,35 +130,33 @@ class ResearchEngine:
         )
 
     async def index_document_text(self, project_id, document_id):
-        from .structured_chunks import search_sentences
-
         if self.embedding is None:
             return
-        chunks = [c for c in self.store.list(project_id, "chunk") if c["document_id"] == document_id]
-        sentences, _ = search_sentences(chunks)
+        chunks = await asyncio.to_thread(self.store.document_chunks, project_id, document_id)
         try:
-            await self.text_vectors.ensure(project_id, sentences, self.embedding)
+            await self.text_vectors.ensure(project_id, chunks, self.embedding)
         except EmbeddingError as exc:
             # The document is already durable. A later semantic query can retry the missing batches.
             logger.warning("资料向量暂未完成入库：%s", exc)
 
     async def retrieve(self, project_id, query, limit=8, *, skip_cross_encoder=False):
-        from .structured_chunks import expand_sentence_hits, search_sentences
-
         text_reranker = not skip_cross_encoder and bool(
             self.settings.cross_encoder_url or self.settings.cross_encoder_path
         )
-        sentences, parents = search_sentences(self.store.list(project_id, "chunk"))
+        chunks, snapshot = await asyncio.to_thread(read_lexical, self.store, project_id, query)
         candidates = await hybrid_retrieve(
             query,
-            sentences,
+            chunks,
             self.embedding,
             limit=100,
             cache_dir=self.settings.data_dir / "embedding_cache",
-            ranker_path=self.settings.ranker_path or None,
+            ranker_path=(self.settings.ranker_path or None) if self.embedding is None else None,
+            snapshot=snapshot,
             vector_index=self.text_vectors,
             project_id=project_id,
         )
+        if candidates and self.embedding is not None and not (text_reranker or skip_cross_encoder):
+            raise NeuralRankerError("文字混合检索需要配置 BGE 重排服务或本地模型。")
         if text_reranker and self.settings.cross_encoder_url and candidates:
             from .neural_ranker import rerank_remote
 
@@ -182,7 +181,7 @@ class ResearchEngine:
                 len(candidates),
                 self.settings.cross_encoder_device,
             )
-        return expand_sentence_hits(candidates, parents, limit)
+        return candidates[:limit]
 
     def gate(self, state: ResearchState):
         run = self.store.get(state["project_id"], "run", state["run_id"])
@@ -302,7 +301,7 @@ class ResearchEngine:
                             try:
                                 parsed = await fetch_document(pdf_url)
                                 if parsed.kind == "pdf":
-                                    add_document(
+                                    document = add_document(
                                         self.store,
                                         project_id,
                                         dict(
@@ -319,7 +318,10 @@ class ResearchEngine:
                                                 "paper_url": url,
                                             },
                                         ),
+                                        pdf_data=parsed.pdf_data,
+                                        pdf_pages=parsed.pdf_pages,
                                     )
+                                    await self.index_document_text(project_id, document["id"])
                                     full_texts += 1
                                     continue
                             except SourceError:
@@ -328,7 +330,7 @@ class ResearchEngine:
                                 )
                         if not result.get("abstract", "").strip():
                             continue
-                        add_document(
+                        document = add_document(
                             self.store,
                             project_id,
                             dict(
@@ -345,6 +347,7 @@ class ResearchEngine:
                                 },
                             ),
                         )
+                        await self.index_document_text(project_id, document["id"])
                         imported += 1
                     self.event(
                         state,

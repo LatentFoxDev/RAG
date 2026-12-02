@@ -138,7 +138,18 @@ def test_image_encoder_device_can_differ_from_document_encoder(
     assert calls == [expected]
 
 
-def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages(workspace):
+@pytest.fixture
+def text_reranker(workspace, monkeypatch):
+    _, app = workspace
+    app.state.settings.cross_encoder_path = "fixture"
+
+    def rerank(_query, chunks, *_args):
+        return [{**chunk, "neural_model": "fixture", "neural_score": chunk["score"]} for chunk in chunks]
+
+    monkeypatch.setattr("research_agent.neural_ranker.rerank_local", rerank)
+
+
+def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages(workspace, text_reranker):
     client, app = workspace
     pid = make_project(client)
     other = make_project(client, "different project")
@@ -167,7 +178,7 @@ def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages
     assert [r["id"] for r in again["results"]] == [r["id"] for r in data["results"]]
 
 
-def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspace):
+def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspace, text_reranker):
     class FakeReranker:
         identity = "fixture-reranker"
 
@@ -650,22 +661,55 @@ def test_pdf_original_atomic_dedup_and_project_isolation(workspace):
     assert client.get(url.replace("/1/image", "/2/image")).status_code == 422
 
 
-def test_scan_is_visual_only_and_never_fabricates_text(workspace):
+def test_rejects_new_image_only_pdf_but_legacy_visual_index_still_works(workspace):
+    from research_agent.documents import parse_document
+    from research_agent.workflow import add_document
+
     client, app = workspace
     pid = make_project(client)
-    scan = upload_pdf(client, pid, sample_pdf(((1, 0, 0), "")))
-    assert scan.status_code == 201
-    doc = scan.json()
-    assert doc["content"] == ""
-    assert doc["metadata"]["content_scope"] == "page_images_only"
-    assert doc["metadata"]["ocr_performed"] is False
-    assert not [c for c in app.state.store.list(pid, "chunk") if c["document_id"] == doc["id"]]
+    raw = sample_pdf(((1, 0, 0), ""))
+    scan = upload_pdf(client, pid, raw)
+    assert scan.status_code == 422
+    assert "OCR" in scan.json()["detail"]
+    assert app.state.store.list(pid, "document") == []
+
+    parsed = parse_document("legacy.pdf", raw, allow_image_only=True)
+    doc = add_document(
+        app.state.store,
+        pid,
+        {"title": parsed.title, "content": parsed.content, "kind": parsed.kind, "metadata": parsed.metadata},
+        pdf_data=parsed.pdf_data,
+        pdf_pages=parsed.pdf_pages,
+    )
+    assert app.state.store.list(pid, "chunk") == []
     assert client.post(f"/api/projects/{pid}/multimodal/index/{doc['id']}").status_code == 200
     result = client.post(
         f"/api/projects/{pid}/multimodal/retrieve", json={"query": "red", "mode": "visual"}
     ).json()
     assert result["results"][0]["document_id"] == doc["id"]
     assert result["results"][0]["text"] == ""
+
+
+def test_imported_pdf_url_preserves_original_and_page_locations(workspace, monkeypatch):
+    from research_agent.documents import parse_document
+
+    client, app = workspace
+    pid = make_project(client)
+    raw = sample_pdf(((1, 0, 0), "Introduction"), ((0, 0, 1), "Zirconium results"))
+
+    async def fetched(url):
+        return parse_document("paper.pdf", raw)
+
+    monkeypatch.setattr("research_agent.sources.fetch_document", fetched)
+    response = client.post(f"/api/projects/{pid}/documents/import", json={"url": "https://example.org/p.pdf"})
+    assert response.status_code == 201, response.text
+    document_id = response.json()["id"]
+    original = client.get(f"/api/projects/{pid}/documents/{document_id}/original")
+    assert original.status_code == 200
+    assert original.content == raw
+    hit = client.post(f"/api/projects/{pid}/retrieve", json={"query": "zirconium"}).json()["results"][0]
+    assert hit["document_id"] == document_id
+    assert hit["locator"].startswith("第 2 页")
 
 
 def test_real_fusion_of_page_text_and_visual_rankings_and_image_query(workspace):

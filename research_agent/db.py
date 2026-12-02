@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from .lexical_index import backfill_lexical, index_chunk
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -72,8 +74,29 @@ class Store:
                     PRIMARY KEY(project_id, model_id, sentence_id));
                 CREATE INDEX IF NOT EXISTS text_vectors_parent ON text_sentence_vectors(parent_id);
                 CREATE INDEX IF NOT EXISTS text_vectors_document ON text_sentence_vectors(document_id);
-                PRAGMA user_version=2;
+                CREATE TABLE IF NOT EXISTS chunk_lexical_stats (
+                    chunk_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL, term_count INTEGER NOT NULL, unique_term_count INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS chunk_lexical_postings (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    term TEXT NOT NULL,
+                    chunk_id TEXT NOT NULL REFERENCES chunk_lexical_stats(chunk_id) ON DELETE CASCADE,
+                    tf INTEGER NOT NULL, in_title INTEGER NOT NULL,
+                    PRIMARY KEY(project_id, term, chunk_id));
+                CREATE INDEX IF NOT EXISTS chunk_lexical_postings_chunk ON chunk_lexical_postings(chunk_id);
+                CREATE TABLE IF NOT EXISTS text_chunk_vectors (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    model_id INTEGER NOT NULL REFERENCES text_embedding_models(id) ON DELETE CASCADE,
+                    chunk_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    document_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    text_sha256 TEXT NOT NULL, embedding BLOB NOT NULL,
+                    PRIMARY KEY(project_id, model_id, chunk_id));
+                CREATE INDEX IF NOT EXISTS text_chunk_vectors_chunk ON text_chunk_vectors(chunk_id);
+                CREATE INDEX IF NOT EXISTS text_chunk_vectors_document ON text_chunk_vectors(document_id);
             """)
+            conn.execute("BEGIN IMMEDIATE")
+            backfill_lexical(conn)
+            conn.execute("PRAGMA user_version=3")
 
     @contextmanager
     def connect(self):
@@ -130,6 +153,15 @@ class Store:
             rows = conn.execute(
                 "SELECT payload FROM records WHERE project_id=? AND kind=? ORDER BY created_at,rowid",
                 (project_id, kind),
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def document_chunks(self, project_id: str, document_id: str) -> list[dict]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT payload FROM records WHERE project_id=? AND kind='chunk'
+                   AND json_extract(payload, '$.document_id')=? ORDER BY created_at,rowid""",
+                (project_id, document_id),
             ).fetchall()
         return [json.loads(row[0]) for row in rows]
 
@@ -190,6 +222,8 @@ class Store:
                 "INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
                 (item["id"], project_id, kind, json.dumps(item, ensure_ascii=False), item["created_at"]),
             )
+            if kind == "chunk":
+                index_chunk(conn, project_id, item["id"], item)
             result.append(item)
         return result
 

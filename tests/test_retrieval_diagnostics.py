@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from research_agent.api import create_app
@@ -69,6 +70,9 @@ def test_diagnostic_vector_and_rrf_use_real_scoring_path_with_offline_vectors(tm
         assert fused.status_code == 200
         assert fused.json()["results"][0]["bm25_rank"] == 1
         assert fused.json()["results"][0]["semantic_rank"] == 1
+        hybrid = client.post(f"/api/projects/{pid}/retrieve", json={"query": "method"})
+        assert hybrid.status_code == 503
+        assert "BGE" in hybrid.json()["detail"]
 
 
 def test_local_embedding_warns_about_truncation_only_when_semantic_used(tmp_path, monkeypatch):
@@ -117,3 +121,52 @@ def test_windowed_embedding_diagnostic_reports_pooling_limit(tmp_path, monkeypat
         )
     assert result.status_code == 200
     assert any("稀释局部信息" in warning for warning in result.json()["trace"]["warnings"])
+
+
+def test_bm25_reuses_persisted_postings_with_scoped_statistics_and_migrates_v2(tmp_path, monkeypatch):
+    from research_agent.retrieval import feature_rows
+
+    settings = Settings(_env_file=None, data_dir=tmp_path)
+    app = create_app(settings)
+    with TestClient(app) as client:
+        pid = project(client, "语言对照")
+        cpp = document(client, pid, "C++", "论文用C++实现。C++用于实验。", 2024)
+        plain = document(client, pid, "C", "本文只使用 C 并记录了额外实验细节。", 2024)
+        document(client, pid, "C#", "这里比较C#与另一语言。", 2024)
+        document(client, pid, "Excluded", "旧论文用 C++。", 2020)
+        foreign = project(client, "另一课题")
+        document(client, foreign, "C++", "这篇论文属于另一课题。", 2024)
+    scope = {cpp, plain}
+    scoped = [chunk for chunk in app.state.store.list(pid, "chunk") if chunk["document_id"] in scope]
+    (expected, zero), _ = feature_rows("Ｃ＋＋", scoped)
+    assert expected > 0 and zero == 0
+    with app.state.store.connect() as conn:
+        assert conn.execute(
+            "SELECT tf, in_title FROM chunk_lexical_postings WHERE project_id=? AND term='c++' AND chunk_id=?",
+            (pid, scoped[0]["id"]),
+        ).fetchone() == (3, 1)
+        conn.execute("DROP TABLE chunk_lexical_postings")
+        conn.execute("DROP TABLE chunk_lexical_stats")
+        conn.execute("PRAGMA user_version=2")
+
+    app = create_app(settings)
+    with app.state.store.connect() as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
+
+    def unexpected_tokenization(_chunk):
+        pytest.fail("在线查询应读取倒排索引")
+
+    monkeypatch.setattr("research_agent.retrieval.lexical_terms", unexpected_tokenization)
+    monkeypatch.setattr("research_agent.lexical_index.lexical_terms", unexpected_tokenization)
+    with TestClient(app) as client:
+        for route in ("retrieve", "retrieve/diagnose"):
+            data = {"query": "Ｃ＋＋"}
+            if route.endswith("diagnose"):
+                data.update(document_ids=sorted(scope), mode="bm25")
+            response = client.post(f"/api/projects/{pid}/{route}", json=data)
+            assert response.status_code == 200, response.text
+            by_doc = {row["document_id"]: row for row in response.json()["results"]}
+            assert cpp in by_doc and plain not in by_doc
+            if route.endswith("diagnose"):
+                assert set(by_doc) == {cpp}
+                assert by_doc[cpp]["bm25_score"] == pytest.approx(expected)

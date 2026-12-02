@@ -8,11 +8,14 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from dataclasses import dataclass
+from typing import Protocol
 
 from research_agent.learning.model import FEATURE_NAMES, LinearRanker, load_ranker
 
 _CJK = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+$")
 _TOKENS = re.compile(
+    r"(?<![a-z0-9_])c(?:\+\+|#)(?![a-z0-9_+#])|"
     r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+"
     r"|[^\W_\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+",
     re.UNICODE,
@@ -35,46 +38,65 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
+@dataclass(frozen=True)
+class LexicalTerms:
+    counts: Mapping[str, int]
+    title_terms: set[str]
+    length: int
+    unique_count: int
+
+
+class LexicalScorer(Protocol):
+    def assert_matches(self, chunks: list[dict]) -> None: ...
+
+    def feature_rows(self, query: str, chunks: list[dict]) -> tuple[list[float], list[list[float]]]: ...
+
+
+def lexical_terms(chunk: dict) -> LexicalTerms:
+    title = tokenize(chunk.get("title", ""))
+    counts = Counter(title)
+    counts.update(tokenize(chunk["text"]))
+    return LexicalTerms(counts, set(title), counts.total(), len(counts))
+
+
 def feature_rows(query: str, chunks: list[dict]) -> tuple[list[float], list[list[float]]]:
-    """Compute BM25 and features from all supplied chunks, including titles.
-
-    Legacy v1 training supplies judged candidates; v2 supplies the full corpus
-    identically during training, evaluation and serving. No fitted IDF is saved.
-    """
-    corpus = [tokenize(chunk.get("title", "") + " " + chunk["text"]) for chunk in chunks]
-    counters = [Counter(tokens) for tokens in corpus]
-    frequency = Counter(term for counter in counters for term in counter)
-    return _feature_rows(query, chunks, corpus, counters, frequency)
+    """Compute full-corpus BM25 and features for standalone retrieval and training."""
+    stats = [lexical_terms(chunk) for chunk in chunks]
+    frequency = Counter(term for item in stats for term in item.counts)
+    return score_lexical_terms(query, chunks, stats, frequency)
 
 
-def _feature_rows(query, chunks, corpus, counters, frequency):
-    query_tokens = set(tokenize(query))
+def score_lexical_terms(
+    query: str, chunks: list[dict], stats: list[LexicalTerms], frequency: Mapping[str, int]
+) -> tuple[list[float], list[list[float]]]:
+    query_terms = set(tokenize(query))
     count = len(chunks)
-    average_length = sum(map(len, corpus)) / count if count else 1.0
-    average_length = max(average_length, 1.0)
+    average_length = max(sum(item.length for item in stats) / count, 1.0) if count else 1.0
+    inverse_df = {
+        term: math.log1p((count - frequency[term] + 0.5) / (frequency[term] + 0.5))
+        for term in query_terms
+        if term in frequency
+    }
     normalized_query = normalize_text(query)
     scores, rows = [], []
-    for chunk, terms, counter in zip(chunks, corpus, counters, strict=True):
-        score = 0.0
-        for term in sorted(query_tokens):
-            occurrences = counter[term]
-            if occurrences:
-                inverse_df = math.log1p((count - frequency[term] + 0.5) / (frequency[term] + 0.5))
-                denominator = occurrences + 1.5 * (1 - 0.75 + 0.75 * len(terms) / average_length)
-                score += inverse_df * occurrences * 2.5 / denominator
-        overlap = len(query_tokens & counter.keys())
-        title_overlap = len(query_tokens & set(tokenize(chunk.get("title", ""))))
+    for chunk, item in zip(chunks, stats, strict=True):
+        matched = sorted(query_terms & item.counts.keys())
+        length_penalty = 1.5 * (1 - 0.75 + 0.75 * item.length / average_length)
+        score = sum(
+            inverse_df[term] * item.counts[term] * 2.5 / (item.counts[term] + length_penalty)
+            for term in matched
+        )
         rows.append(
             [
                 math.log1p(score),
-                overlap / max(1, len(query_tokens)),
-                overlap / max(1, len(counter)),
-                title_overlap / max(1, len(query_tokens)),
+                len(matched) / max(1, len(query_terms)),
+                len(matched) / max(1, item.unique_count),
+                len(query_terms & item.title_terms) / max(1, len(query_terms)),
                 float(bool(normalized_query) and normalized_query in normalize_text(chunk["text"])),
-                math.log1p(len(terms)),
+                math.log1p(item.length),
             ]
         )
-        scores.append(score)
+        scores.append(float(score))
     return scores, rows
 
 
@@ -89,17 +111,16 @@ class LexicalSnapshot:
     def __init__(self, chunks: list[dict]):
         rank_chunks("", chunks)
         self._records = deepcopy(chunks)
-        self._corpus = [tokenize(chunk["title"] + " " + chunk["text"]) for chunk in self._records]
-        self._counters = [Counter(terms) for terms in self._corpus]
-        self._frequency = Counter(term for counter in self._counters for term in counter)
+        self._stats = [lexical_terms(chunk) for chunk in self._records]
+        self._frequency = Counter(term for item in self._stats for term in item.counts)
 
-    def assert_matches(self, chunks: list[dict]):
+    def assert_matches(self, chunks: list[dict]) -> None:
         if chunks != self._records:
             raise ValueError("语料或来源信息已变化，请重新构建词面快照")
 
     def feature_rows(self, query: str, chunks: list[dict]):
         self.assert_matches(chunks)
-        return _feature_rows(query, chunks, self._corpus, self._counters, self._frequency)
+        return score_lexical_terms(query, chunks, self._stats, self._frequency)
 
 
 def rank_chunks(
@@ -107,6 +128,8 @@ def rank_chunks(
     chunks: list[dict],
     limit: int = 8,
     ranker_path: str | None = None,
+    *,
+    snapshot: LexicalScorer | None = None,
 ) -> list[dict]:
     """Rank stored chunks, keeping IDs, locators and source text unchanged.
 
@@ -138,9 +161,11 @@ def rank_chunks(
         policy = model.metadata["retrieval"]
         if policy["embedding"] is not None:
             raise ValueError("此联合排序模型需要匹配的 Embedding；请通过混合检索调用")
-        pool = candidate_pool(query, chunks, candidate_limit=policy["candidate_limit"], rrf_k=policy["rrf_k"])
+        pool = candidate_pool(
+            query, chunks, candidate_limit=policy["candidate_limit"], rrf_k=policy["rrf_k"], snapshot=snapshot
+        )
         return rank_pool(pool, limit, "linear", model, policy["rerank_limit"])
-    baseline, rows = feature_rows(query, chunks)
+    baseline, rows = snapshot.feature_rows(query, chunks) if snapshot else feature_rows(query, chunks)
     scored = [
         {**chunk, "score": float(model.score(row) if model else score)}
         for chunk, score, row in zip(chunks, baseline, rows, strict=True)
@@ -156,7 +181,7 @@ def candidate_pool(
     *,
     candidate_limit: int = 100,
     rrf_k: int = 60,
-    snapshot: LexicalSnapshot | None = None,
+    snapshot: LexicalScorer | None = None,
     semantic_lookup: Callable[[list[str]], Mapping[str, float]] | None = None,
 ) -> list[dict]:
     """Compute all features on the full supplied corpus, never the judged subset.

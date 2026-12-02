@@ -4,7 +4,7 @@
     [int]$EmbeddingPort = 8910,
     [int]$Threads = 4,
     [string]$ModelDirectory = '',
-    [switch]$LongText
+    [switch]$LongText = $true
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot

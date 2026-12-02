@@ -18,7 +18,7 @@ import httpx
 
 from research_agent.learning.model import load_ranker
 from research_agent.long_text_embeddings import LONG_MODEL_ID
-from research_agent.retrieval import LexicalSnapshot, candidate_pool, rank_chunks, rank_pool
+from research_agent.retrieval import LexicalScorer, candidate_pool, rank_chunks, rank_pool
 
 if TYPE_CHECKING:
     from .text_vectors import TextVectorIndex
@@ -258,7 +258,7 @@ async def retrieve_pool(
     *,
     candidate_limit: int = 100,
     rrf_k: int = 60,
-    snapshot: LexicalSnapshot | None = None,
+    snapshot: LexicalScorer | None = None,
     embedding_snapshot: EmbeddingCorpusSnapshot | None = None,
     vector_index: TextVectorIndex | None = None,
     project_id: str | None = None,
@@ -278,7 +278,9 @@ async def retrieve_pool(
     if client is not None and vector_index is not None:
         if project_id is None or embedding_snapshot is not None:
             raise ValueError("在线向量检索需要课题和 SQLite 索引")
-        return await vector_index.retrieve(project_id, query, chunks, client, candidate_limit, rrf_k)
+        return await vector_index.retrieve(
+            project_id, query, chunks, client, candidate_limit, rrf_k, snapshot=snapshot
+        )
     scores = None
     if embedding_snapshot is not None and client is None:
         raise EmbeddingError("向量快照需要对应的 Embedding 客户端")
@@ -311,6 +313,7 @@ async def hybrid_retrieve(
     cache_dir: str | Path,
     ranker_path: str | None = None,
     *,
+    snapshot: LexicalScorer | None = None,
     vector_index: TextVectorIndex | None = None,
     project_id: str | None = None,
 ) -> list[dict]:
@@ -328,14 +331,15 @@ async def hybrid_retrieve(
             cache_dir,
             candidate_limit=policy["candidate_limit"],
             rrf_k=policy["rrf_k"],
+            snapshot=snapshot,
             vector_index=vector_index,
             project_id=project_id,
         )
         return rank_pool(pool, limit, "linear", model, policy["rerank_limit"])
     if client is None:
-        return rank_chunks(query, chunks, limit=limit, ranker_path=ranker_path)
+        return rank_chunks(query, chunks, limit=limit, ranker_path=ranker_path, snapshot=snapshot)
     pool = await retrieve_pool(
-        query, chunks, client, cache_dir, vector_index=vector_index, project_id=project_id
+        query, chunks, client, cache_dir, snapshot=snapshot, vector_index=vector_index, project_id=project_id
     )
     return rank_pool(
         pool, limit, "linear" if model else "rrf", model, min(200, max(20, limit * 4)), query=query

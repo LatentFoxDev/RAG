@@ -27,6 +27,7 @@ class ParsedDocument:
     kind: str
     metadata: dict[str, Any] = field(default_factory=dict)
     pdf_pages: list[str] = field(default_factory=list)
+    pdf_data: bytes | None = field(default=None, repr=False)
 
 
 def _check_text(text: str) -> str:
@@ -133,7 +134,7 @@ def _parse_pdf(
                 "部分页面未提取到文字，可能包含扫描图像；这些页面未经过 OCR，文字检索不覆盖其内容。"
             ]
         return ParsedDocument(
-            title, _check_text("\n\n".join(blocks)) if blocks else "", "pdf", metadata, page_texts
+            title, _check_text("\n\n".join(blocks)) if blocks else "", "pdf", metadata, page_texts, data
         )
     except DocumentError:
         raise

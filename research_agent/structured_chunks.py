@@ -1,4 +1,4 @@
-"""Section-aware evidence groups and sentence-level search over exact source text."""
+"""Section-aware chunks with exact source text and locators."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from .documents import _SECTION
 
 GROUP_TARGET = 360
 GROUP_LIMIT = 450
-SENTENCE_LIMIT = 72
 
 # This inexpensive, language-neutral budget estimates size without loading a model at import.
 _UNIT = re.compile(
@@ -180,55 +179,3 @@ def section_chunks(text: str, kind: str, metadata: dict) -> list[dict]:
         for label, start, end in ranges:
             emit(label, start, end, ())
     return blocks
-
-
-def search_sentences(chunks):
-    """Return independently scored sentences and their stored paragraph groups."""
-    candidates, parents = [], {}
-    for chunk in chunks:
-        text = chunk["text"]
-        heading = " > ".join(reversed(chunk.get("section_path", ())[-2:]))
-        prefix_limit = 20
-        # Keep the most specific heading when the document title is long.
-        title = " > ".join(part for part in (heading, chunk["title"]) if part)
-        title = next((title[a:b] for a, b in _bounded_spans(title, 0, len(title), prefix_limit)), "")
-        spans = (
-            part
-            for a, b in _sentences(text, 0, len(text))
-            for part in _bounded_spans(text, a, b, SENTENCE_LIMIT - prefix_limit)
-        )
-        for start, end in spans:
-            # Stored IDs end in a numeric block index, distinct from this transient suffix.
-            candidate_id = f"{chunk['id']}:s{start}"
-            candidates.append(
-                {
-                    "id": candidate_id,
-                    "document_id": chunk["document_id"],
-                    "title": title,
-                    "locator": chunk["locator"],
-                    "text": text[start:end],
-                }
-            )
-            parents[candidate_id] = (chunk, start, end)
-    return candidates, parents
-
-
-def expand_sentence_hits(results, parents, limit):
-    """Keep the best hit per paragraph group and return the exact persisted evidence."""
-    expanded, seen = [], set()
-    for result in results:
-        if entry := parents.get(result["id"]):
-            parent, start, end = entry
-            result = {
-                **result,
-                **parent,
-                "matched_sentence": parent["text"][start:end],
-                "match_span": [start, end],
-            }
-        if result["id"] in seen:
-            continue
-        seen.add(result["id"])
-        expanded.append(result)
-        if len(expanded) == limit:
-            break
-    return expanded

@@ -358,9 +358,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         await file.close()
         if len(raw) > 10 * 1024 * 1024:
             raise HTTPException(413, "文件超过 10MB 限制")
-        parsed = await asyncio.to_thread(
-            parse_document, file.filename or "document.txt", raw, allow_image_only=True
-        )
+        parsed = await asyncio.to_thread(parse_document, file.filename or "document.txt", raw)
         document = add_document(
             store,
             pid,
@@ -372,8 +370,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 authors=parsed.metadata.get("authors", []),
                 year=parsed.metadata.get("year"),
             ),
-            pdf_data=raw if parsed.kind == "pdf" else None,
-            pdf_pages=parsed.pdf_pages if parsed.kind == "pdf" else None,
+            pdf_data=parsed.pdf_data,
+            pdf_pages=parsed.pdf_pages,
         )
         return queue_document_text_index(pid, document, background)
 
@@ -395,6 +393,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 authors=parsed.metadata.get("authors", []),
                 year=parsed.metadata.get("year"),
             ),
+            pdf_data=parsed.pdf_data,
+            pdf_pages=parsed.pdf_pages,
         )
         return queue_document_text_index(pid, document, background)
 
@@ -791,11 +791,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
     @app.post("/api/projects/{pid}/retrieve/diagnose")
     async def diagnose_retrieval(pid: str, data: RetrievalDiagnosticInput):
+        from .lexical_index import read_lexical
         from .local_embeddings import MODEL_ID
         from .long_text_embeddings import LONG_MODEL_ID
         from .retrieval import rank_pool
         from .semantic import retrieve_pool
-        from .structured_chunks import expand_sentence_hits, search_sentences
 
         started = perf_counter()
         if data.year_from is not None and data.year_to is not None and data.year_from > data.year_to:
@@ -815,17 +815,17 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             and (data.year_from is None or (doc.get("year") is not None and doc["year"] >= data.year_from))
             and (data.year_to is None or (doc.get("year") is not None and doc["year"] <= data.year_to))
         }
-        chunks = [chunk for chunk in store.list(pid, "chunk") if chunk["document_id"] in selected_ids]
-        sentences, parents = search_sentences(chunks)
+        chunks, snapshot = await asyncio.to_thread(read_lexical, store, pid, data.query, selected_ids)
         pool = await retrieve_pool(
             data.query,
-            sentences,
+            chunks,
             engine.embedding if data.mode != "bm25" else None,
             settings.data_dir / "embedding_cache",
+            snapshot=snapshot,
             vector_index=engine.text_vectors,
             project_id=pid,
         )
-        results = expand_sentence_hits(rank_pool(pool, 100, data.mode), parents, data.limit)
+        results = rank_pool(pool, data.limit, data.mode)
         if data.mode == "bm25":
             for result in results:
                 result["semantic_score"] = None
@@ -850,7 +850,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             trace=dict(
                 mode=data.mode,
                 corpus_chunks=len(chunks),
-                corpus_sentences=len(sentences),
+                scored_unit="chunk",
                 candidate_count=len(pool),
                 document_count=len(selected_ids),
                 elapsed_ms=round((perf_counter() - started) * 1000, 2),

@@ -71,13 +71,13 @@ results = rank_chunks(
 )
 ```
 
-部署时设置 `RESEARCH_RANKER_PATH=artifacts/training/toy-run-001/model.json` 并重启。可以使用绝对路径或项目根目录相对路径。小模型学习的是词面特征偏好，不是事实验证器，也不是大模型微调。
+部署时设置 `RESEARCH_RANKER_PATH=artifacts/training/toy-run-001/model.json` 并重启。可以使用绝对路径或项目根目录相对路径。该配置在工作台的纯 BM25 路径和离线实验中使用，主文字混合检索使用 BGE。小模型学习的是词面特征偏好，不是事实验证器，也不是大模型微调。
 
 ## 4. 可选 Embedding API 与混合检索
 
 服务端配置独立的 `RESEARCH_EMBEDDING_BASE_URL`、`RESEARCH_EMBEDDING_MODEL`、`RESEARCH_EMBEDDING_API_KEY`。例如 base URL 指向兼容接口的 `/v1` 根，客户端会请求其 `/embeddings`。该配置与回答大模型分开；兼容服务可以在本地运行，不要求使用特定供应商。没有配置时不创建向量缓存、不发出向量请求。
 
-首次检索会将当前项目的候选片段和问题发送到你配置的 Embedding 服务，后续命中缓存时复用向量。向量请求的计费和数据处理取决于该服务；本模块不把它计入工作流的回答模型调用次数。
+线上在导入后编码论文标题与 Chunk 正文，并把向量写入 SQLite。旧资料或写入失败的批次在后续查询时补建。索引就绪后只需把查询发给 Embedding 服务。离线实验工具继续使用 JSON 缓存。向量请求的计费和数据处理取决于该服务；本模块不把它计入工作流的回答模型调用次数。
 
 `AsyncEmbeddingClient(base_url, model, api_key)` 发送带 `model`、`input`、`encoding_format="float"` 的请求，要求返回 `data:[{"index":0,"embedding":[...]}]`。它校验向量数量、索引、维度、NaN/Infinity 与零向量，拒绝跳转及带认证信息的 URL。外部服务失败会明确报错，不会伪造结果或悄悄声明语义检索已成功。
 
