@@ -29,6 +29,9 @@ def test_seen_history_prevents_rediscovered_evicted_chunk_counting_as_new():
                 "max_followups": 3,
             }
 
+        def has_chunks(self, project_id):
+            return bool(self.list(project_id, "chunk"))
+
         def list(self, *_):
             return [make_chunk(0)]
 

@@ -70,34 +70,52 @@ def score_lexical_terms(
     query: str, chunks: list[dict], stats: list[LexicalTerms], frequency: Mapping[str, int]
 ) -> tuple[list[float], list[list[float]]]:
     query_terms = set(tokenize(query))
-    count = len(chunks)
-    average_length = max(sum(item.length for item in stats) / count, 1.0) if count else 1.0
-    inverse_df = {
-        term: math.log1p((count - frequency[term] + 0.5) / (frequency[term] + 0.5))
-        for term in query_terms
-        if term in frequency
-    }
+    average = sum(item.length for item in stats) / len(chunks) if chunks else 0.0
+    scorer = BM25Query(query_terms, len(chunks), average, frequency)
     normalized_query = normalize_text(query)
     scores, rows = [], []
     for chunk, item in zip(chunks, stats, strict=True):
-        matched = sorted(query_terms & item.counts.keys())
-        length_penalty = 1.5 * (1 - 0.75 + 0.75 * item.length / average_length)
-        score = sum(
-            inverse_df[term] * item.counts[term] * 2.5 / (item.counts[term] + length_penalty)
-            for term in matched
-        )
-        rows.append(
-            [
-                math.log1p(score),
-                len(matched) / max(1, len(query_terms)),
-                len(matched) / max(1, item.unique_count),
-                len(query_terms & item.title_terms) / max(1, len(query_terms)),
-                float(bool(normalized_query) and normalized_query in normalize_text(chunk["text"])),
-                math.log1p(item.length),
-            ]
-        )
-        scores.append(float(score))
+        score = scorer.score(item)
+        scores.append(score)
+        rows.append(lexical_features(query_terms, normalized_query, chunk["text"], item, score))
     return scores, rows
+
+
+class BM25Query:
+    """One query's corpus statistics, independent of the chunk bodies."""
+
+    def __init__(self, terms: set[str], count: int, average_length: float, frequency: Mapping[str, int]):
+        self.terms = terms
+        self.average_length = max(average_length, 1.0)
+        self.inverse_df = {
+            term: math.log1p((count - frequency[term] + 0.5) / (frequency[term] + 0.5))
+            for term in terms
+            if term in frequency
+        }
+
+    def score(self, stats: LexicalTerms) -> float:
+        matched = sorted(self.terms & stats.counts.keys())
+        penalty = 1.5 * (1 - 0.75 + 0.75 * stats.length / self.average_length)
+        return float(
+            sum(
+                self.inverse_df[term] * stats.counts[term] * 2.5 / (stats.counts[term] + penalty)
+                for term in matched
+            )
+        )
+
+
+def lexical_features(
+    terms: set[str], normalized_query: str, text: str, stats: LexicalTerms, score: float
+) -> list[float]:
+    matched = len(terms & stats.counts.keys())
+    return [
+        math.log1p(score),
+        matched / max(1, len(terms)),
+        matched / max(1, stats.unique_count),
+        len(terms & stats.title_terms) / max(1, len(terms)),
+        float(bool(normalized_query) and normalized_query in normalize_text(text)),
+        math.log1p(stats.length),
+    ]
 
 
 class LexicalSnapshot:
@@ -166,6 +184,10 @@ def rank_chunks(
         )
         return rank_pool(pool, limit, "linear", model, policy["rerank_limit"])
     baseline, rows = snapshot.feature_rows(query, chunks) if snapshot else feature_rows(query, chunks)
+    return rank_lexical_results(chunks, baseline, rows, limit, model)
+
+
+def rank_lexical_results(chunks, baseline, rows, limit, model=None):
     scored = [
         {**chunk, "score": float(model.score(row) if model else score)}
         for chunk, score, row in zip(chunks, baseline, rows, strict=True)
@@ -211,32 +233,50 @@ def candidate_pool(
         return []
     lexical, features = snapshot.feature_rows(query, chunks) if snapshot else feature_rows(query, chunks)
 
-    def ranks(scores):
-        order = sorted(
-            (i for i, score in enumerate(scores) if score > 0), key=lambda i: (-scores[i], chunks[i]["id"])
-        )[:candidate_limit]
-        return {i: rank for rank, i in enumerate(order, 1)}
-
-    lexical_ranks = ranks(lexical)
+    chunks_by_id = {chunk["id"]: chunk for chunk in chunks}
+    lexical_by_id = dict(zip(chunks_by_id, lexical, strict=True))
+    feature_by_id = dict(zip(chunks_by_id, features, strict=True))
+    lexical_ranks = channel_ranks(lexical_by_id, candidate_limit)
+    semantic_by_id = (
+        dict(zip(chunks_by_id, semantic_scores, strict=True)) if semantic_scores is not None else None
+    )
     if semantic_lookup is not None:
-        found = semantic_lookup([chunks[i]["id"] for i in lexical_ranks])
-        semantic_scores = [found.get(chunk["id"], 0.0) for chunk in chunks]
-    semantic_ranks = ranks(semantic_scores) if semantic_scores is not None else {}
+        found = semantic_lookup(list(lexical_ranks))
+        semantic_by_id = {chunk_id: found.get(chunk_id, 0.0) for chunk_id in chunks_by_id}
+    semantic_ranks = channel_ranks(semantic_by_id, candidate_limit) if semantic_by_id is not None else {}
+    candidates = [chunks_by_id[chunk_id] for chunk_id in lexical_ranks.keys() | semantic_ranks.keys()]
+    return fuse_chunk_candidates(
+        candidates, lexical_by_id, feature_by_id, lexical_ranks, semantic_by_id, semantic_ranks, rrf_k
+    )
+
+
+def channel_ranks(scores: Mapping[str, float], limit: int | None = None) -> dict[str, int]:
+    ordered = sorted(
+        (chunk_id for chunk_id, score in scores.items() if score > 0),
+        key=lambda chunk_id: (-scores[chunk_id], chunk_id),
+    )
+    return {chunk_id: rank for rank, chunk_id in enumerate(ordered[:limit], 1)}
+
+
+def fuse_chunk_candidates(
+    chunks, lexical_scores, lexical_features_by_id, lexical_ranks, semantic_scores, semantic_ranks, rrf_k
+):
     result = []
-    for i in lexical_ranks.keys() | semantic_ranks.keys():
-        lr, sr = lexical_ranks.get(i), semantic_ranks.get(i)
+    for chunk in chunks:
+        chunk_id = chunk["id"]
+        lr, sr = lexical_ranks.get(chunk_id), semantic_ranks.get(chunk_id)
         lrr, srr = 1 / (rrf_k + lr) if lr else 0.0, 1 / (rrf_k + sr) if sr else 0.0
-        semantic = semantic_scores[i] if semantic_scores is not None else 0.0
+        semantic = semantic_scores.get(chunk_id, 0.0) if semantic_scores is not None else 0.0
         result.append(
             {
-                **chunks[i],
+                **chunk,
                 "score": lrr + srr,
                 "fusion_score": lrr + srr,
                 "semantic_score": semantic,
-                "bm25_score": lexical[i],
+                "bm25_score": lexical_scores.get(chunk_id, 0.0),
                 "bm25_rank": lr,
                 "semantic_rank": sr,
-                "_features": features[i]
+                "_features": lexical_features_by_id[chunk_id]
                 + [
                     semantic,
                     float(semantic_scores is not None),

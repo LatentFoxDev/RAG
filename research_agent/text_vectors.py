@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import sqlite3
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
 import sqlite_vec
 
 from .db import Store
+from .lexical_index import IndexedLexicalQuery, embedding_text, text_digest
 from .retrieval import LexicalScorer, candidate_pool
 from .semantic import AsyncEmbeddingClient, EmbeddingError, embedding_batch_size, legacy_cached_embedding
 
@@ -30,20 +31,20 @@ class _Chunk:
 def _chunks(chunks: list[dict]) -> list[_Chunk]:
     result = []
     for chunk in chunks:
-        text = f"{chunk['title']}\n{chunk['text']}"
+        text = embedding_text(chunk)
         result.append(
             _Chunk(
                 chunk["id"],
                 chunk["document_id"],
                 text,
-                hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                text_digest(text),
             )
         )
     return result
 
 
-def _scope(chunks: list[_Chunk]) -> str:
-    return json.dumps({chunk.id: chunk.digest for chunk in chunks})
+def _scope(chunks: list[_Chunk]) -> dict[str, str]:
+    return {chunk.id: chunk.digest for chunk in chunks}
 
 
 class TextVectorIndex:
@@ -145,29 +146,38 @@ class TextVectorIndex:
         *,
         dimension: int | None = None,
     ) -> None:
-        await self._ensure(project_id, _chunks(chunks), client, dimension)
+        inputs = _chunks(chunks)
+        by_id = {chunk.id: chunk for chunk in inputs}
+        await self._ensure(
+            project_id,
+            _scope(inputs),
+            client,
+            dimension,
+            lambda ids: [by_id[chunk_id] for chunk_id in ids],
+        )
 
     async def _ensure(
         self,
         project_id: str,
-        chunks: list[_Chunk],
+        scope: dict[str, str],
         client: AsyncEmbeddingClient,
         dimension: int | None,
+        read_missing: Callable[[list[str]], list[_Chunk]],
     ) -> None:
-        if not chunks:
+        if not scope:
             return
         try:
             async with self.lock:
                 stored_dimension, indexed = await asyncio.to_thread(
-                    self._indexed, project_id, _scope(chunks), client
+                    self._indexed, project_id, json.dumps(scope), client
                 )
                 if dimension is not None and stored_dimension is not None and dimension != stored_dimension:
                     raise EmbeddingError(_DIMENSION_ERROR)
                 dimension = dimension or stored_dimension
-                missing = [chunk for chunk in chunks if chunk.id not in indexed]
+                missing = [chunk_id for chunk_id in scope if chunk_id not in indexed]
                 size = embedding_batch_size(client)
                 for start in range(0, len(missing), size):
-                    batch = missing[start : start + size]
+                    batch = await asyncio.to_thread(read_missing, missing[start : start + size])
                     distinct = {chunk.digest: chunk for chunk in batch}
                     vectors = {}
                     if dimension is not None:
@@ -239,8 +249,16 @@ class TextVectorIndex:
     ) -> list[dict]:
         (query_vector,) = await client.embed([query])
         inputs = _chunks(chunks)
-        await self._ensure(project_id, inputs, client, len(query_vector))
-        lookup = partial(self._scores, project_id, _scope(inputs), client, query_vector, candidate_limit)
+        by_id = {chunk.id: chunk for chunk in inputs}
+        scope = _scope(inputs)
+        await self._ensure(
+            project_id,
+            scope,
+            client,
+            len(query_vector),
+            lambda ids: [by_id[chunk_id] for chunk_id in ids],
+        )
+        lookup = partial(self._scores, project_id, json.dumps(scope), client, query_vector, candidate_limit)
         return await asyncio.to_thread(
             candidate_pool,
             query,
@@ -249,4 +267,29 @@ class TextVectorIndex:
             rrf_k=rrf_k,
             semantic_lookup=lookup,
             snapshot=snapshot,
+        )
+
+    async def score_candidates(
+        self,
+        corpus: IndexedLexicalQuery,
+        client: AsyncEmbeddingClient,
+        candidate_limit: int,
+        lexical_ids: list[str],
+    ) -> dict[str, float]:
+        (query_vector,) = await client.embed([corpus.query])
+        await self._ensure(
+            corpus.project_id,
+            corpus.scope,
+            client,
+            len(query_vector),
+            lambda ids: _chunks(corpus.read_chunks(ids)),
+        )
+        return await asyncio.to_thread(
+            self._scores,
+            corpus.project_id,
+            json.dumps(corpus.scope),
+            client,
+            query_vector,
+            candidate_limit,
+            lexical_ids,
         )

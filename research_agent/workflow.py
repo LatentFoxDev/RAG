@@ -143,17 +143,15 @@ class ResearchEngine:
         text_reranker = not skip_cross_encoder and bool(
             self.settings.cross_encoder_url or self.settings.cross_encoder_path
         )
-        chunks, snapshot = await asyncio.to_thread(read_lexical, self.store, project_id, query)
+        corpus = await asyncio.to_thread(read_lexical, self.store, project_id, query)
         candidates = await hybrid_retrieve(
             query,
-            chunks,
+            corpus,
             self.embedding,
             limit=100,
             cache_dir=self.settings.data_dir / "embedding_cache",
             ranker_path=(self.settings.ranker_path or None) if self.embedding is None else None,
-            snapshot=snapshot,
             vector_index=self.text_vectors,
-            project_id=project_id,
         )
         if candidates and self.embedding is not None and not (text_reranker or skip_cross_encoder):
             raise NeuralRankerError("文字混合检索需要配置 BGE 重排服务或本地模型。")
@@ -357,7 +355,7 @@ class ResearchEngine:
                 except (ValueError, RuntimeError) as exc:
                     self.event(state, "retrieving", "外部学术检索暂不可用，继续检查本地已导入资料。")
                     logger.info("Academic search unavailable: %s", type(exc).__name__)
-        if not self.store.list(project_id, "chunk"):
+        if not self.store.has_chunks(project_id):
             raise WorkflowError("未找到可用正文或摘要。请先导入资料，或配置可访问的学术检索后恢复任务。")
         selected: dict[str, dict] = {}
         document_ids: set[str] = set()

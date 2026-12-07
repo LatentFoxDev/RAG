@@ -5,6 +5,7 @@ No client means no network. Embeddings rank stored text; they never generate it.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -17,8 +18,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from research_agent.learning.model import load_ranker
+from research_agent.lexical_index import IndexedLexicalQuery
 from research_agent.long_text_embeddings import LONG_MODEL_ID
-from research_agent.retrieval import LexicalScorer, candidate_pool, rank_chunks, rank_pool
+from research_agent.retrieval import LexicalScorer, candidate_pool, channel_ranks, rank_chunks, rank_pool
 
 if TYPE_CHECKING:
     from .text_vectors import TextVectorIndex
@@ -252,7 +254,7 @@ class EmbeddingCorpusSnapshot:
 
 async def retrieve_pool(
     query: str,
-    chunks: list[dict],
+    chunks: list[dict] | IndexedLexicalQuery,
     client: AsyncEmbeddingClient | None,
     cache_dir: str | Path,
     *,
@@ -264,9 +266,10 @@ async def retrieve_pool(
     project_id: str | None = None,
 ) -> list[dict]:
     """Full-corpus candidates and features shared by serving and offline experiments."""
-    rank_chunks("", chunks)
-    if snapshot is not None:
-        snapshot.assert_matches(chunks)
+    if not isinstance(chunks, IndexedLexicalQuery):
+        rank_chunks("", chunks)
+        if snapshot is not None:
+            snapshot.assert_matches(chunks)
     if not isinstance(query, str):
         raise ValueError("检索问题必须是文本")
     if type(candidate_limit) is not int or not 1 <= candidate_limit <= 100:
@@ -275,6 +278,18 @@ async def retrieve_pool(
         raise ValueError("rrf_k 必须为 1 至 1000")
     if not query.strip() or not chunks:
         return []
+    if isinstance(chunks, IndexedLexicalQuery):
+        if query != chunks.query:
+            raise ValueError("检索问题已变化，请重新读取倒排索引")
+        if client is not None and vector_index is None:
+            raise ValueError("在线向量检索需要 SQLite 索引")
+        lexical_ranks = channel_ranks(chunks.scores, candidate_limit)
+        scores = (
+            await vector_index.score_candidates(chunks, client, candidate_limit, list(lexical_ranks))
+            if client is not None
+            else None
+        )
+        return await asyncio.to_thread(chunks.pool, lexical_ranks, scores, candidate_limit, rrf_k)
     if client is not None and vector_index is not None:
         if project_id is None or embedding_snapshot is not None:
             raise ValueError("在线向量检索需要课题和 SQLite 索引")
@@ -307,7 +322,7 @@ def embedding_identity(client: AsyncEmbeddingClient | None) -> dict | None:
 
 async def hybrid_retrieve(
     query: str,
-    chunks: list[dict],
+    chunks: list[dict] | IndexedLexicalQuery,
     client: AsyncEmbeddingClient | None,
     limit: int,
     cache_dir: str | Path,
@@ -337,6 +352,8 @@ async def hybrid_retrieve(
         )
         return rank_pool(pool, limit, "linear", model, policy["rerank_limit"])
     if client is None:
+        if isinstance(chunks, IndexedLexicalQuery):
+            return await asyncio.to_thread(chunks.rank_bm25, limit, model)
         return rank_chunks(query, chunks, limit=limit, ranker_path=ranker_path, snapshot=snapshot)
     pool = await retrieve_pool(
         query, chunks, client, cache_dir, snapshot=snapshot, vector_index=vector_index, project_id=project_id

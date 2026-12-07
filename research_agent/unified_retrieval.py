@@ -52,7 +52,7 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
                 "page_number": page["page_number"],
                 "title": page["title"],
                 "locator": page["locator"],
-                "text": page["text"][:1200],
+                "text": page.get("text", "")[:1200],
                 "quote": None,
                 "chunk_id": None,
                 "chunk_locator": None,

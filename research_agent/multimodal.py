@@ -91,17 +91,18 @@ def _decode_image(value: str | None) -> bytes | None:
     return raw
 
 
-def _read_page_rows(store, project_id, document_ids=None, *, limit_pages=True):
-    documents = store.list(project_id, "document")
+def _read_page_rows(store, project_id, document_ids=None, *, limit_pages=True, include_text=True):
+    documents = store.document_metadata(project_id)
     if document_ids is not None:
         if not document_ids or len(set(document_ids)) != len(document_ids):
             raise ValueError("资料选择不能为空或包含重复项。")
         for document_id in document_ids:
             store.get(project_id, "document", document_id)
     selected = {doc["id"]: doc for doc in documents if document_ids is None or doc["id"] in document_ids}
+    text_column = "p.text" if include_text else "NULL"
     with store.connect() as conn:
         raw = conn.execute(
-            "SELECT p.document_id,p.page_number,p.text,a.sha256 FROM pdf_pages p "
+            f"SELECT p.document_id,p.page_number,{text_column},a.sha256 FROM pdf_pages p "
             "JOIN pdf_assets a ON a.project_id=p.project_id AND a.document_id=p.document_id "
             "WHERE p.project_id=? ORDER BY p.document_id,p.page_number",
             (project_id,),
@@ -112,7 +113,7 @@ def _read_page_rows(store, project_id, document_ids=None, *, limit_pages=True):
             "document_id": doc_id,
             "page_number": page,
             "title": selected[doc_id]["title"],
-            "text": text,
+            **({"text": text} if include_text else {}),
             "locator": f"第 {page} 页",
             "pdf_sha256": sha,
         }
@@ -122,6 +123,21 @@ def _read_page_rows(store, project_id, document_ids=None, *, limit_pages=True):
     if limit_pages and len(pages) > MAX_PAGES_PER_SEARCH:
         raise ValueError(f"本次选择超过 {MAX_PAGES_PER_SEARCH} 页，请缩小资料范围。")
     return pages
+
+
+def read_page_texts(store, project_id, pages):
+    if not pages:
+        return {}
+    scope = json.dumps([(page["document_id"], page["page_number"]) for page in pages])
+    with store.connect() as conn:
+        rows = conn.execute(
+            """SELECT p.document_id, p.page_number, p.text
+               FROM json_each(?) AS wanted CROSS JOIN pdf_pages AS p
+               WHERE p.project_id=? AND p.document_id=json_extract(wanted.value, '$[0]')
+                 AND p.page_number=json_extract(wanted.value, '$[1]')""",
+            (scope, project_id),
+        )
+        return {f"{doc_id}:p{page_number}": text for doc_id, page_number, text in rows}
 
 
 def index_document(store, project_id: str, document_id: str, encoder, *, batch_size: int = 1):
