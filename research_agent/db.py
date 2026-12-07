@@ -25,6 +25,43 @@ class NotFoundError(ValueError):
     pass
 
 
+def _install_corpus_revisions(conn: sqlite3.Connection) -> None:
+    """Track changes to snapshot sources as part of the same SQLite write."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS corpus_revisions (
+               project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+               revision TEXT NOT NULL
+           )"""
+    )
+    tables = {
+        "records": ("id", "kind", "payload"),
+        "pdf_assets": ("document_id", "sha256", "page_count"),
+        "pdf_pages": ("document_id", "page_number", "text"),
+    }
+    for table, columns in tables.items():
+        changed = " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in (*columns, "project_id"))
+        for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+            condition = f"{row}.kind IN ('document','chunk')" if table == "records" else "1"
+            if event == "UPDATE":
+                if table == "records":
+                    condition = f"({condition} OR OLD.kind IN ('document','chunk'))"
+                condition = f"({condition}) AND ({changed})"
+            old_project = (
+                "INSERT INTO corpus_revisions SELECT OLD.project_id, lower(hex(randomblob(16))) "
+                "WHERE OLD.project_id IS NOT NEW.project_id "
+                "ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision;"
+                if event == "UPDATE"
+                else ""
+            )
+            conn.execute(f"""CREATE TRIGGER IF NOT EXISTS corpus_{table}_{event.lower()}
+                AFTER {event} ON {table} WHEN {condition}
+                BEGIN
+                    INSERT INTO corpus_revisions VALUES ({row}.project_id, lower(hex(randomblob(16))))
+                    ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision;
+                    {old_project}
+                END""")
+
+
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +113,8 @@ class Store:
                 CREATE INDEX IF NOT EXISTS text_vectors_document ON text_sentence_vectors(document_id);
                 CREATE TABLE IF NOT EXISTS chunk_lexical_stats (
                     chunk_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
-                    version INTEGER NOT NULL, term_count INTEGER NOT NULL, unique_term_count INTEGER NOT NULL);
+                    version INTEGER NOT NULL, term_count INTEGER NOT NULL, unique_term_count INTEGER NOT NULL,
+                    document_id TEXT NOT NULL DEFAULT '', text_sha256 TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS chunk_lexical_postings (
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     term TEXT NOT NULL,
@@ -96,7 +134,8 @@ class Store:
             """)
             conn.execute("BEGIN IMMEDIATE")
             backfill_lexical(conn)
-            conn.execute("PRAGMA user_version=3")
+            _install_corpus_revisions(conn)
+            conn.execute("PRAGMA user_version=4")
 
     @contextmanager
     def connect(self):
@@ -155,6 +194,25 @@ class Store:
                 (project_id, kind),
             ).fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def document_metadata(self, project_id: str) -> list[dict]:
+        self.project(project_id)
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT id, json_extract(payload, '$.title'), json_extract(payload, '$.year')
+                   FROM records WHERE project_id=? AND kind='document' ORDER BY created_at, rowid""",
+                (project_id,),
+            )
+            return [{"id": doc_id, "title": title, "year": year} for doc_id, title, year in rows]
+
+    def has_chunks(self, project_id: str) -> bool:
+        with self.connect() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM records WHERE project_id=? AND kind='chunk' LIMIT 1", (project_id,)
+                ).fetchone()
+                is not None
+            )
 
     def document_chunks(self, project_id: str, document_id: str) -> list[dict]:
         with self.connect() as conn:

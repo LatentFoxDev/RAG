@@ -24,6 +24,9 @@ class FakeStore:
     def get(self, project_id, kind, record_id):
         return self.run
 
+    def has_chunks(self, project_id):
+        return bool(self.list(project_id, "chunk"))
+
     def list(self, project_id, kind):
         return [chunk(0)] if kind == "chunk" else []
 

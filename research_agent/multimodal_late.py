@@ -9,7 +9,7 @@ from time import perf_counter
 import numpy as np
 
 from .colsmol_encoder import validate_multivector
-from .multimodal import RENDER_VERSION, _checked_asset, _read_page_rows, render_page
+from .multimodal import RENDER_VERSION, _attach_page_previews, _checked_asset, _read_page_rows, render_page
 from .visual_encoder import VisualModelError
 
 
@@ -92,11 +92,21 @@ def index_late_document(store, project_id, document_id, encoder):
     }
 
 
-def search_late_pages(store, project_id, query, limit, encoder, document_ids=None, *, query_vector=None):
+def search_late_pages(
+    store,
+    project_id,
+    query,
+    limit,
+    encoder,
+    document_ids=None,
+    *,
+    query_vector=None,
+    include_preview=True,
+):
     started = perf_counter()
     if not query.strip():
         raise ValueError("文档多向量检索需要输入文字问题。")
-    pages = _read_page_rows(store, project_id, document_ids)
+    pages = _read_page_rows(store, project_id, document_ids, include_text=False)
     if not pages:
         return {"results": [], "trace": {"page_count": 0, "indexed_pages": 0, "channels": [], "warnings": []}}
     wanted = {(page["document_id"], page["page_number"]): page for page in pages}
@@ -142,12 +152,13 @@ def search_late_pages(store, project_id, query, limit, encoder, document_ids=Non
         result.append(
             {
                 **page,
-                "text": page["text"][:1200],
                 "score": float(scores[index]),
                 "ranks": {"colsmol": rank},
                 "channel_scores": {"colsmol": float(scores[index])},
             }
         )
+    if include_preview:
+        _attach_page_previews(store, project_id, result)
     warnings = ["页面相关性分数不能证明图表结论，请打开原页核对。"]
     if len(indexed) < len(pages):
         warnings.append(f"仅 {len(indexed)}/{len(pages)} 页已建立文档多向量索引，未索引页面不会参与召回。")

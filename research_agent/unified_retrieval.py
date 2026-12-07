@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .multimodal import RRF_K
+from .multimodal import PAGE_PREVIEW_CHARS, RRF_K
 
 MAX_PAGE_TEXT_EVIDENCE = 3
 _PAGE_LOCATOR = re.compile(r"^第\s*(\d+)\s*页\s*·")
@@ -52,7 +52,7 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
                 "page_number": page["page_number"],
                 "title": page["title"],
                 "locator": page["locator"],
-                "text": page["text"][:1200],
+                "text": page.get("text", "")[:PAGE_PREVIEW_CHARS],
                 "quote": None,
                 "chunk_id": None,
                 "chunk_locator": None,
