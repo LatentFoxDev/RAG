@@ -415,6 +415,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         from .multi_round_retrieval import multi_round_search
         from .multimodal import (
             CANDIDATE_LIMIT,
+            PAGE_PREVIEW_CHARS,
             _decode_image,
             _read_page_rows,
             index_document,
@@ -455,6 +456,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         candidate_limit = (
             max(data.limit, settings.multimodal_reranker_candidates) if reranker_configured else data.limit
         )
+        use_multi_round = bool(query and (pages or has_chunks) and settings.model_configured)
+        preview_limit = CANDIDATE_LIMIT if use_multi_round else candidate_limit
 
         async def retrieve_round(current_query, *, include_image=False):
             nonlocal visual_used, image_used, visual_index_ready, text_rerank_unavailable
@@ -505,7 +508,13 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                         ]
                     visual_index_ready = True
                 return search_late_pages(
-                    store, pid, current_query, CANDIDATE_LIMIT, encoder, query_vector=query_vector
+                    store,
+                    pid,
+                    current_query,
+                    CANDIDATE_LIMIT,
+                    encoder,
+                    query_vector=query_vector,
+                    include_preview=False,
                 )
 
             if current_query and pages:
@@ -523,7 +532,16 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 encoder = get_visual_encoder()
                 for document_id in document_ids:
                     indexed_now["image"] += index_document(store, pid, document_id, encoder)["indexed_now"]
-                return search_pages(store, pid, "", data.image_base64, "visual", CANDIDATE_LIMIT, encoder)
+                return search_pages(
+                    store,
+                    pid,
+                    "",
+                    data.image_base64,
+                    "visual",
+                    CANDIDATE_LIMIT,
+                    encoder,
+                    include_preview=False,
+                )
 
             if include_image and data.image_base64 is not None:
                 if not pages:
@@ -538,13 +556,16 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             results = fuse_results(text_chunks, pages, visual_results, image_results, limit=CANDIDATE_LIMIT)
             missing = [
                 result
-                for result in results
+                for result in results[:preview_limit]
                 if result["kind"] == "page" and "text" not in by_page_id[result["id"]]
             ]
-            for page_id, text in (await asyncio.to_thread(read_page_texts, store, pid, missing)).items():
-                by_page_id[page_id]["text"] = text
-            for result in missing:
-                result["text"] = by_page_id[result["id"]].get("text", "")[:1200]
+            missing_pages = [by_page_id[result["id"]] for result in missing]
+            if missing_pages:
+                texts = await asyncio.to_thread(read_page_texts, store, pid, missing_pages)
+                for result in missing:
+                    text = texts[result["id"]]
+                    by_page_id[result["id"]]["text"] = text
+                    result["text"] = text[:PAGE_PREVIEW_CHARS]
             return results
 
         async def guarded_round(current_query, *, include_image=False):
@@ -553,7 +574,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 return await retrieve_round(current_query, include_image=include_image)
 
         first_results = await guarded_round(query, include_image=True)
-        if query and (pages or has_chunks) and settings.model_configured:
+        if use_multi_round:
             outcome = await multi_round_search(
                 query, first_results, guarded_round, model, limit=candidate_limit
             )

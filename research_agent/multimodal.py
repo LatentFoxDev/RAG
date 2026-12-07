@@ -14,6 +14,7 @@ import numpy as np
 import pymupdf
 
 from .retrieval import rank_chunks
+from .retrieval_snapshots import SnapshotConflict
 from .visual_encoder import VisualModelError, normalize_vectors
 
 MAX_PAGES_PER_SEARCH = 5000
@@ -21,6 +22,7 @@ MAX_QUERY_IMAGE_BYTES = 4 * 1024 * 1024
 RENDER_VERSION = f"pymupdf-{pymupdf.VersionBind}-max1536-v1"
 RRF_K = 60
 CANDIDATE_LIMIT = 100
+PAGE_PREVIEW_CHARS = 1200
 
 
 def _checked_asset(store, project_id, document_id):
@@ -128,16 +130,28 @@ def _read_page_rows(store, project_id, document_ids=None, *, limit_pages=True, i
 def read_page_texts(store, project_id, pages):
     if not pages:
         return {}
-    scope = json.dumps([(page["document_id"], page["page_number"]) for page in pages])
+    scope = json.dumps([(page["document_id"], page["page_number"], page["pdf_sha256"]) for page in pages])
     with store.connect() as conn:
         rows = conn.execute(
             """SELECT p.document_id, p.page_number, p.text
                FROM json_each(?) AS wanted CROSS JOIN pdf_pages AS p
+               JOIN pdf_assets AS a ON a.project_id=p.project_id AND a.document_id=p.document_id
                WHERE p.project_id=? AND p.document_id=json_extract(wanted.value, '$[0]')
-                 AND p.page_number=json_extract(wanted.value, '$[1]')""",
+                 AND p.page_number=json_extract(wanted.value, '$[1]')
+                 AND a.sha256=json_extract(wanted.value, '$[2]')""",
             (scope, project_id),
         )
-        return {f"{doc_id}:p{page_number}": text for doc_id, page_number, text in rows}
+        texts = {f"{doc_id}:p{page_number}": text for doc_id, page_number, text in rows}
+    if len(texts) != len(pages):
+        raise SnapshotConflict("PDF 原页已发生变化，请重新检索。")
+    return texts
+
+
+def _attach_page_previews(store, project_id, pages):
+    pending = [page for page in pages if "text" not in page]
+    texts = read_page_texts(store, project_id, pending)
+    for page in pages:
+        page["text"] = page.get("text", texts.get(page["id"], ""))[:PAGE_PREVIEW_CHARS]
 
 
 def index_document(store, project_id: str, document_id: str, encoder, *, batch_size: int = 1):
@@ -201,7 +215,7 @@ def index_document(store, project_id: str, document_id: str, encoder, *, batch_s
 
 
 def multimodal_status(store, project_id: str, encoder=None, late_encoder=None):
-    pages = _read_page_rows(store, project_id, limit_pages=False)
+    pages = _read_page_rows(store, project_id, limit_pages=False, include_text=False)
     grouped = {}
     for page in pages:
         entry = grouped.setdefault(
@@ -263,7 +277,18 @@ def _visual_vectors(store, project_id, pages, encoder):
     return decoded
 
 
-def search_pages(store, project_id, query, image_base64, mode, limit, encoder=None, document_ids=None):
+def search_pages(
+    store,
+    project_id,
+    query,
+    image_base64,
+    mode,
+    limit,
+    encoder=None,
+    document_ids=None,
+    *,
+    include_preview=True,
+):
     started = perf_counter()
     query = query.strip()
     image = _decode_image(image_base64)
@@ -273,13 +298,14 @@ def search_pages(store, project_id, query, image_base64, mode, limit, encoder=No
         raise ValueError("检索方式无效。")
     if mode == "lexical" and (not query or image is not None):
         raise ValueError("文字检索需要文字问题，且不能使用图片。")
-    pages = _read_page_rows(store, project_id, document_ids)
+    use_lexical = bool(query and mode in {"lexical", "hybrid"})
+    pages = _read_page_rows(store, project_id, document_ids, include_text=use_lexical)
     if not pages:
         return {"results": [], "trace": {"page_count": 0, "indexed_pages": 0, "channels": [], "warnings": []}}
     rankings = {}
     scores = {}
     warnings = []
-    if query and mode in {"lexical", "hybrid"}:
+    if use_lexical:
         lexical = rank_chunks(query, [page for page in pages if page["text"].strip()], limit=CANDIDATE_LIMIT)
         rankings["lexical"] = [page["id"] for page in lexical]
         scores["lexical"] = {page["id"]: page["score"] for page in lexical}
@@ -327,15 +353,17 @@ def search_pages(store, project_id, query, image_base64, mode, limit, encoder=No
         output.append(
             {
                 **page,
-                "text": page["text"][:1200],
                 "score": fused,
                 "ranks": per_channel,
                 "channel_scores": {channel: scores[channel].get(page_id) for channel in rankings},
             }
         )
     output.sort(key=lambda row: (-row["score"], row["id"]))
+    results = output[:limit]
+    if include_preview:
+        _attach_page_previews(store, project_id, results)
     return {
-        "results": output[:limit],
+        "results": results,
         "trace": {
             "page_count": len(pages),
             "indexed_pages": len(indexed),
