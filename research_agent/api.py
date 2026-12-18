@@ -519,7 +519,15 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
     @app.post("/api/projects/{pid}/retrieve/unified")
     async def unified_retrieve(pid: str, data: UnifiedSearchInput):
-        from .multimodal import CANDIDATE_LIMIT, _decode_image, _read_page_rows, index_document, search_pages
+        from .multimodal import (
+            CANDIDATE_LIMIT,
+            PAGE_PREVIEW_CHARS,
+            _decode_image,
+            _read_page_rows,
+            index_document,
+            read_page_texts,
+            search_pages,
+        )
         from .multimodal_late import index_late_document, search_late_pages
         from .multimodal_reranker import MultimodalRerankerError, rerank_candidates
         from .retrieval_snapshots import corpus_revision, create_snapshot
@@ -535,9 +543,10 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             raise ValueError("请填写文字问题或上传一张检索图片。")
         started = perf_counter()
         warnings = []
-        pages = await asyncio.to_thread(_read_page_rows, store, pid)
+        pages = await asyncio.to_thread(_read_page_rows, store, pid, include_text=False)
+        by_page_id = {page["id"]: page for page in pages}
         document_ids = list(dict.fromkeys(page["document_id"] for page in pages))
-        has_chunks = bool(store.list(pid, "chunk"))
+        has_chunks = await asyncio.to_thread(store.has_chunks, pid)
         if query and text_retrieval.embedding is None and has_chunks:
             warnings.append("文字语义模型未启用，本次文字检索仅使用词面匹配。请使用多模态启动方式。")
         indexed_now = {"visual": 0, "image": 0}
@@ -565,7 +574,13 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                         "indexed_now"
                     ]
                 return search_late_pages(
-                    store, pid, query, CANDIDATE_LIMIT, encoder, query_vector=query_vector
+                    store,
+                    pid,
+                    query,
+                    CANDIDATE_LIMIT,
+                    encoder,
+                    query_vector=query_vector,
+                    include_preview=False,
                 )
 
             if query and pages:
@@ -583,7 +598,16 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 encoder = get_visual_encoder()
                 for document_id in document_ids:
                     indexed_now["image"] += index_document(store, pid, document_id, encoder)["indexed_now"]
-                return search_pages(store, pid, "", data.image_base64, "visual", CANDIDATE_LIMIT, encoder)
+                return search_pages(
+                    store,
+                    pid,
+                    "",
+                    data.image_base64,
+                    "visual",
+                    CANDIDATE_LIMIT,
+                    encoder,
+                    include_preview=False,
+                )
 
             if query_image is not None:
                 if not pages:
@@ -596,6 +620,18 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     if settings.image_visual_device == "cpu":
                         warnings.append("图片相似度模型当前使用 CPU，以减少显存占用。")
             results = fuse_results(text_chunks, pages, visual_results, image_results, limit=candidate_limit)
+            missing = [
+                result
+                for result in results
+                if result["kind"] == "page" and "text" not in by_page_id[result["id"]]
+            ]
+            missing_pages = [by_page_id[result["id"]] for result in missing]
+            if missing_pages:
+                texts = await asyncio.to_thread(read_page_texts, store, pid, missing_pages)
+                for result in missing:
+                    text = texts[result["id"]]
+                    by_page_id[result["id"]]["text"] = text
+                    result["text"] = text[:PAGE_PREVIEW_CHARS]
 
         rerank_trace = {"status": "not_run", "reason": "not_configured", "candidates": 0}
         if reranker_configured and results:
@@ -819,7 +855,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 store.get(pid, "document", doc_id)
         if data.mode != "bm25" and text_retrieval.embedding is None:
             raise EmbeddingError("向量或混合检索诊断需要先配置 Embedding 服务；未执行词面替代。")
-        documents = store.list(pid, "document")
+        documents = store.document_metadata(pid)
         selected_ids = {
             doc["id"]
             for doc in documents
@@ -827,15 +863,13 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             and (data.year_from is None or (doc.get("year") is not None and doc["year"] >= data.year_from))
             and (data.year_to is None or (doc.get("year") is not None and doc["year"] <= data.year_to))
         }
-        chunks, snapshot = await asyncio.to_thread(read_lexical, store, pid, data.query, selected_ids)
+        corpus = await asyncio.to_thread(read_lexical, store, pid, data.query, selected_ids)
         pool = await retrieve_pool(
             data.query,
-            chunks,
+            corpus,
             text_retrieval.embedding if data.mode != "bm25" else None,
             settings.data_dir / "embedding_cache",
-            snapshot=snapshot,
             vector_index=text_retrieval.text_vectors,
-            project_id=pid,
         )
         results = rank_pool(pool, data.limit, data.mode)
         if data.mode == "bm25":
@@ -855,13 +889,13 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             if data.document_ids is None or doc["id"] in data.document_ids
         ):
             warnings.append("年份未知的资料已被年份筛选排除。")
-        if not chunks:
+        if not corpus:
             warnings.append("筛选范围内没有可检索片段。")
         return dict(
             results=results,
             trace=dict(
                 mode=data.mode,
-                corpus_chunks=len(chunks),
+                corpus_chunks=len(corpus),
                 scored_unit="chunk",
                 candidate_count=len(pool),
                 document_count=len(selected_ids),

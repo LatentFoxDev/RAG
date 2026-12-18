@@ -38,15 +38,13 @@ class TextRetrieval:
             logger.warning("资料向量暂未完成入库：%s", exc)
 
     async def retrieve(self, project_id, query, limit=8):
-        chunks, snapshot = await asyncio.to_thread(read_lexical, self.store, project_id, query)
+        corpus = await asyncio.to_thread(read_lexical, self.store, project_id, query)
         return await hybrid_retrieve(
             query,
-            chunks,
+            corpus,
             self.embedding,
             limit=limit,
             cache_dir=self.settings.data_dir / "embedding_cache",
             ranker_path=(self.settings.ranker_path or None) if self.embedding is None else None,
-            snapshot=snapshot,
             vector_index=self.text_vectors,
-            project_id=project_id,
         )

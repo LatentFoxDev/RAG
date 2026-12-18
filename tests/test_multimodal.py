@@ -1,6 +1,9 @@
 import base64
+import json
+import re
 import sys
 import threading
+from contextlib import contextmanager
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -170,6 +173,60 @@ def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages
     assert again["trace"]["indexed_now"]["visual"] == 0
     assert app.state.colsmol_encoder.calls == 2
     assert [r["id"] for r in again["results"]] == [r["id"] for r in data["results"]]
+
+
+def test_visual_retrieval_reads_text_only_for_the_returned_page(workspace, monkeypatch):
+    client, app = workspace
+    app.state.colsmol_encoder = FakeLateEncoder()
+    pid = make_project(client)
+    raw = sample_pdf(
+        ((1, 0, 0), "red candidate evidence"),
+        ((0, 0, 1), "blue background"),
+        ((0, 0, 1), "additional blue background"),
+    )
+    uploaded = upload_pdf(client, pid, raw)
+    assert uploaded.status_code == 201, uploaded.text
+    doc_id = uploaded.json()["id"]
+    prefix = f"/api/projects/{pid}"
+    for index_route in ("multimodal/colsmol/index", "multimodal/index"):
+        response = client.post(f"{prefix}/{index_route}/{doc_id}")
+        assert response.status_code == 200, response.text
+
+    queries = []
+    connect = app.state.store.connect
+
+    @contextmanager
+    def traced_connection():
+        with connect() as conn:
+            conn.set_trace_callback(queries.append)
+            yield conn
+
+    monkeypatch.setattr(app.state.store, "connect", traced_connection)
+    image = base64.b64encode(image_bytes("red")).decode()
+    cases = [
+        ("multimodal/retrieve", {"mode": "colsmol", "query": "red"}),
+        ("multimodal/retrieve", {"mode": "visual", "query": "red"}),
+        ("multimodal/retrieve", {"mode": "visual", "image_base64": image}),
+        ("multimodal/retrieve", {"mode": "hybrid", "image_base64": image}),
+        ("retrieve/unified", {"query": "red"}),
+        ("retrieve/unified", {"image_base64": image}),
+        ("retrieve/unified", {"query": "red", "image_base64": image}),
+    ]
+    for endpoint, parameters in cases:
+        queries.clear()
+        response = client.post(f"{prefix}/{endpoint}", json={"limit": 1, **parameters})
+        assert response.status_code == 200, response.text
+        (result,) = response.json()["results"]
+        assert result["id"] == f"{doc_id}:p1"
+        assert result["text"].strip() == "red candidate evidence"
+
+        page_reads = [query for query in queries if "p.text" in query]
+        (candidate_read,) = page_reads
+        assert "CROSS JOIN pdf_pages AS p" in candidate_read
+        scope = re.search(r"json_each\('([^']+)'\)", candidate_read)
+        assert scope is not None, candidate_read
+        (page,) = json.loads(scope[1])
+        assert page[:2] == [doc_id, 1]
 
 
 def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspace):

@@ -27,9 +27,22 @@ class SnapshotBusy(SnapshotConflict):
     pass
 
 
+_REVISION_PREFIX = "v2:"
+
+
 def _revision(conn, project_id):
-    if not conn.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+    row = conn.execute(
+        """SELECT COALESCE(r.revision, 'initial')
+           FROM projects AS p LEFT JOIN corpus_revisions AS r ON r.project_id=p.id
+           WHERE p.id=?""",
+        (project_id,),
+    ).fetchone()
+    if row is None:
         raise NotFoundError("课题不存在")
+    return _REVISION_PREFIX + row[0]
+
+
+def _legacy_revision(conn, project_id):
     digest = hashlib.sha256()
     queries = (
         "SELECT id,kind,payload FROM records WHERE project_id=? AND kind IN ('document','chunk') ORDER BY id",
@@ -50,7 +63,11 @@ def corpus_revision(store, project_id):
 
 
 def _assert_revision(conn, project_id, expected):
-    if _revision(conn, project_id) != expected:
+    revision = _revision(conn, project_id)
+    if not expected.startswith(_REVISION_PREFIX):
+        # Snapshots issued before the migration retain their original validation until expiry.
+        revision = _legacy_revision(conn, project_id)
+    if revision != expected:
         raise SnapshotConflict("资料已发生变化，本批检索结果已失效，请重新检索后回答。")
 
 
@@ -99,10 +116,11 @@ def pending_retrieval(store, project_id, conversation_id):
         snapshot = Store.get_in_transaction(conn, project_id, "retrieval_snapshot", sid)
         if snapshot.get("conversation_id") != conversation_id or snapshot.get("answer_result") is not None:
             return None
-        if (
-            datetime.fromisoformat(snapshot["expires_at"]) <= datetime.now(timezone.utc)
-            or _revision(conn, project_id) != snapshot["corpus_revision"]
-        ):
+        if datetime.fromisoformat(snapshot["expires_at"]) <= datetime.now(timezone.utc):
+            return {"question": snapshot["question"], "stale": True}
+        try:
+            _assert_revision(conn, project_id, snapshot["corpus_revision"])
+        except SnapshotConflict:
             return {"question": snapshot["question"], "stale": True}
         return dict(
             question=snapshot["question"],

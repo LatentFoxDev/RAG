@@ -157,7 +157,7 @@ def test_bm25_reuses_persisted_postings_with_scoped_statistics_and_migrates_v2(t
 
     app = create_app(settings)
     with app.state.store.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
 
     def unexpected_tokenization(_chunk):
         pytest.fail("在线查询应读取倒排索引")
