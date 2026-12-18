@@ -79,7 +79,9 @@ def test_windows_cover_start_and_end_with_overlap():
 
 def test_over_limit_is_explicit_and_does_not_run_model(service):
     base, encoder = service
-    res = httpx.post(base + "/v1/embeddings", json={"model": LONG_MODEL_ID, "input": ["甲" * 9000]})
+    res = httpx.post(
+        base + "/v1/embeddings", json={"model": LONG_MODEL_ID, "input": ["甲" * 9000]}, trust_env=False
+    )
     assert res.status_code == 400
     assert "64" in res.json()["detail"]
     assert encoder.received == []
@@ -97,7 +99,9 @@ def test_zero_window_vector_is_rejected():
     thread.start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
-        response = httpx.post(base + "/v1/embeddings", json={"model": LONG_MODEL_ID, "input": ["甲" * 300]})
+        response = httpx.post(
+            base + "/v1/embeddings", json={"model": LONG_MODEL_ID, "input": ["甲" * 300]}, trust_env=False
+        )
         assert response.status_code == 500
         assert "零向量" in response.json()["detail"]
     finally:

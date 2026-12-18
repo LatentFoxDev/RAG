@@ -10,6 +10,7 @@ import json
 import math
 import os
 import uuid
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -29,6 +30,17 @@ MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 class EmbeddingError(RuntimeError):
     """User-facing errors without URLs, API keys or provider response bodies."""
+
+
+def _is_loopback(hostname: str) -> bool:
+    hostname = hostname.removesuffix(".")
+    try:
+        address = ip_address(hostname)
+    except ValueError:
+        return hostname == "localhost"
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
 
 
 def _vector(value) -> list[float]:
@@ -70,6 +82,7 @@ class AsyncEmbeddingClient:
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        self._loopback = _is_loopback(parsed.hostname)
 
     @property
     def endpoint(self) -> str:
@@ -84,7 +97,11 @@ class AsyncEmbeddingClient:
             raise EmbeddingError("每批 Embedding 需要 1 至 64 条非空文本，每条最多 100000 字符")
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as session:
+            # A direct transport skips proxy discovery while retaining the client's CA settings.
+            transport = httpx.AsyncHTTPTransport() if self._loopback else None
+            async with httpx.AsyncClient(
+                timeout=self.timeout, follow_redirects=False, transport=transport
+            ) as session:
                 response = await session.post(
                     self.endpoint,
                     headers=headers,
@@ -93,11 +110,7 @@ class AsyncEmbeddingClient:
         except httpx.RequestError as exc:
             raise EmbeddingError("Embedding API 网络连接失败或超时，请检查服务配置") from exc
         if response.status_code != 200:
-            if (
-                response.status_code == 400
-                and self.model == LONG_MODEL_ID
-                and urlsplit(self.base_url).hostname in {"127.0.0.1", "localhost"}
-            ):
+            if response.status_code == 400 and self.model == LONG_MODEL_ID and self._loopback:
                 raise EmbeddingError("本地长文本向量输入无效或超过窗口上限，请检查输入或缩短文本。")
             raise EmbeddingError(f"Embedding API 返回 HTTP {response.status_code}，未生成检索结果")
         if len(response.content) > MAX_RESPONSE_BYTES:

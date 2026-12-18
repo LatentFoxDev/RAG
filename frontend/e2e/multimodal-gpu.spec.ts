@@ -31,11 +31,16 @@ test('real GPU multi-vector indexing and retrieval from the browser', async ({ p
   await page.goto('/');
   await page.getByRole('button', { name: '检索问答', exact: true }).click();
   await page.getByLabel('检索问题').fill('vector retrieval benchmark');
-  await page.getByLabel('检索图片').setInputFiles({
-    name: 'query.png',
-    mimeType: 'image/png',
-    buffer: await referenceImage.body(),
-  });
+  const imageQuery = process.env.VITE_IMAGE_QUERY === '1';
+  if (imageQuery) {
+    await page.getByLabel('检索图片').setInputFiles({
+      name: 'query.png',
+      mimeType: 'image/png',
+      buffer: await referenceImage.body(),
+    });
+  } else {
+    await expect(page.getByLabel('检索图片')).toHaveCount(0);
+  }
   const retrieval = page.waitForResponse((response) => response.url().endsWith('/retrieve/unified'), {
     timeout: 180_000,
   });
@@ -45,10 +50,10 @@ test('real GPU multi-vector indexing and retrieval from the browser', async ({ p
   const value = await response.json();
   expect(value.trace.visual_used).toBe(true);
   expect(value.trace.indexed_now.visual).toBe(1);
-  expect(value.trace.indexed_now.image).toBe(1);
-  expect(value.trace.image_used).toBe(true);
+  expect(value.trace.indexed_now.image).toBe(imageQuery ? 1 : 0);
+  expect(value.trace.image_used).toBe(imageQuery);
   expect(value.results[0].ranks.visual).toBe(1);
-  expect(value.results[0].ranks.image).toBe(1);
+  if (imageQuery) expect(value.results[0].ranks.image).toBe(1);
   await page
     .locator('summary')
     .filter({ hasText: /^检索详情/ })

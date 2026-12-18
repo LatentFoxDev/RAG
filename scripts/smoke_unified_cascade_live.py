@@ -1,4 +1,4 @@
-"""Run the real two-reranker PDF chain in an isolated temporary project."""
+"""Run real text and visual retrieval with multimodal reranking in an isolated project."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ def main():
     parser.add_argument("--pdf", type=Path, required=True)
     parser.add_argument("--token-file", type=Path, required=True)
     parser.add_argument("--embedding-url", default="http://127.0.0.1:8910/v1")
-    parser.add_argument("--text-url", default="http://127.0.0.1:18895")
     parser.add_argument("--qwen-url", default="http://127.0.0.1:18894")
     args = parser.parse_args()
     token = SecretStr(args.token_file.read_text(encoding="utf-8").strip())
@@ -36,8 +35,6 @@ def main():
         embedding_base_url=args.embedding_url,
         embedding_model="paraphrase-multilingual-MiniLM-L12-v2@e8f8c211",
         embedding_api_key=SecretStr("local-unused"),
-        cross_encoder_url=args.text_url,
-        cross_encoder_token=token,
         multimodal_reranker_url=args.qwen_url,
         multimodal_reranker_token=token,
         visual_device="cuda",
@@ -67,7 +64,7 @@ def main():
         result = search.json()
     trace = result["trace"]
     if not (
-        trace["text_rerank"]["status"] == "completed"
+        trace["text_semantic_configured"]
         and trace["visual_used"]
         and trace["multimodal_rerank"]["status"] == "completed"
         and trace["multimodal_rerank"]["page_candidates"] > 0
@@ -81,10 +78,9 @@ def main():
                 "fixture": "existing PDF in isolated temporary project",
                 "temporary_data_dir": str(data_dir),
                 "results": len(result["results"]),
-                "text_rerank": trace["text_rerank"],
+                "text_semantic_configured": trace["text_semantic_configured"],
                 "visual_used": trace["visual_used"],
                 "multimodal_rerank": trace["multimodal_rerank"],
-                "multi_round_status": trace["multi_round"]["status"],
                 "seconds": round(time.perf_counter() - started, 2),
             },
             ensure_ascii=False,

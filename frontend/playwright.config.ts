@@ -10,9 +10,8 @@ const venvPython = join(
   process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
 );
 const python = process.env.RESEARCH_E2E_PYTHON || (existsSync(venvPython) ? venvPython : 'python');
-const testData = mkdtempSync(join(tmpdir(), 'research-agent-e2e-'));
+const testData = mkdtempSync(join(process.env.RESEARCH_E2E_TEMP_ROOT || tmpdir(), 'research-agent-e2e-'));
 const visualE2E = process.env.RESEARCH_E2E_GPU === '1';
-const multiroundE2E = process.env.RESEARCH_E2E_MULTIR === '1';
 const localQwenE2E = process.env.RESEARCH_E2E_LOCAL_QWEN_2B === '1';
 const qwenE2E = localQwenE2E ? '' : process.env.RESEARCH_E2E_QWEN_URL || '';
 
@@ -26,17 +25,6 @@ export default defineConfig({
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : [
-        ...(multiroundE2E
-          ? [
-              {
-                command: `"${python}" frontend/e2e/fixtures/multiround_model_stub.py`,
-                cwd: projectRoot,
-                url: 'http://127.0.0.1:8891/health',
-                reuseExistingServer: false,
-                timeout: 60_000,
-              },
-            ]
-          : []),
         {
           command: `"${python}" -m research_agent.cli --port 8876`,
           cwd: projectRoot,
@@ -45,21 +33,18 @@ export default defineConfig({
           timeout: 60_000,
           env: {
             RESEARCH_DATA_DIR: testData,
-            RESEARCH_MODEL_BASE_URL: multiroundE2E
-              ? 'http://127.0.0.1:8891/v1'
-              : 'https://api.deepseek.com/v1',
-            RESEARCH_MODEL_NAME: multiroundE2E ? 'fixture-model' : '',
-            RESEARCH_MODEL_API_KEY: multiroundE2E ? 'fixture-only' : '',
+            RESEARCH_MODEL_BASE_URL: 'https://api.deepseek.com/v1',
+            RESEARCH_MODEL_NAME: '',
+            RESEARCH_MODEL_API_KEY: '',
             RESEARCH_MODEL_ALLOW_NO_KEY: 'false',
+            RESEARCH_LOCAL_ANSWER_BASE_URL: '',
+            RESEARCH_LOCAL_ANSWER_MODEL_NAME: '',
             RESEARCH_API_TOKEN: process.env.E2E_API_TOKEN || '',
             RESEARCH_SEARCH_API_KEY: '',
             RESEARCH_EMBEDDING_BASE_URL: '',
             RESEARCH_EMBEDDING_MODEL: '',
             RESEARCH_EMBEDDING_API_KEY: '',
             RESEARCH_RANKER_PATH: '',
-            RESEARCH_CROSS_ENCODER_PATH: '',
-            RESEARCH_CROSS_ENCODER_URL: '',
-            RESEARCH_CROSS_ENCODER_TOKEN: '',
             RESEARCH_MULTIMODAL_RERANKER_PATH: localQwenE2E
               ? join(projectRoot, 'models/Qwen3-VL-Reranker-2B-4bd860ac')
               : '',

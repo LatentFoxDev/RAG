@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+MAX_ANSWER_SOURCES = 8
 
 
 class StrictModel(BaseModel):
@@ -67,7 +67,11 @@ class MultimodalSearchInput(StrictModel):
     )
 
 
+ConversationId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
 class UnifiedSearchInput(StrictModel):
+    conversation_id: ConversationId | None = None
     query: str = Field(default="", max_length=3000)
     image_base64: str | None = Field(default=None, max_length=5_592_408)
     limit: int = Field(default=8, ge=1, le=20)
@@ -98,22 +102,13 @@ class MemoryPatch(StrictModel):
     status: Literal["active", "proposed", "superseded"] | None = None
 
 
-class RunCreate(StrictModel):
-    question: str = Field(min_length=1, max_length=6000)
-    mode: Literal["research", "update", "experiment"] = "research"
-    max_sources: int = Field(default=8, ge=1, le=20)
-    max_model_calls: int = Field(default=10, ge=4, le=40)
-    allow_web: bool = False
-    followup_strategy: Literal["gap_driven", "query_driven", "never"] = "gap_driven"
-    max_followups: int = Field(default=1, ge=0, le=3)
-
-
 class ReportPatch(StrictModel):
     body: str = Field(min_length=1, max_length=200000)
     title: str | None = Field(default=None, min_length=1, max_length=400)
 
 
 class ChatInput(StrictModel):
+    conversation_id: ConversationId | None = None
     message: str = Field(min_length=1, max_length=6000)
 
 
@@ -136,55 +131,9 @@ class ModelConnectionOutput(StrictModel):
     status: Literal["ok"]
 
 
-class PlanOutput(StrictModel):
-    questions: list[ShortText] = Field(min_length=1, max_length=8)
-    queries: list[ShortText] = Field(default_factory=list, max_length=4)
-
-
 class EvidenceOutput(StrictModel):
     chunk_id: str
     quote: str = Field(min_length=8, max_length=1600)
-
-
-class FindingOutput(StrictModel):
-    text: str = Field(min_length=1, max_length=2000)
-    evidence: list[EvidenceOutput] = Field(default_factory=list, max_length=6)
-
-
-class MemoryConflictOutput(StrictModel):
-    memory_id: str = Field(min_length=1, max_length=100)
-    claim_index: int = Field(ge=0, le=11)
-    reason: str = Field(min_length=1, max_length=2000)
-
-
-class AnalysisOutput(StrictModel):
-    claims: list[FindingOutput] = Field(default_factory=list, max_length=12)
-    gaps: list[ShortText] = Field(default_factory=list, max_length=6)
-    follow_up_query: str = Field(default="", max_length=500)
-    memory_conflicts: list[MemoryConflictOutput] = Field(default_factory=list, max_length=12)
-
-
-class VerdictOutput(StrictModel):
-    claim_index: int = Field(ge=0)
-    status: ClaimStatus
-    reason: str = Field(min_length=1, max_length=4000)
-
-
-class ReviewOutput(StrictModel):
-    verdicts: list[VerdictOutput] = Field(default_factory=list, max_length=12)
-
-
-class SectionOutput(StrictModel):
-    heading: str = Field(min_length=1, max_length=200)
-    text: str = Field(min_length=1, max_length=16000)
-    claim_indices: list[int] = Field(default_factory=list, max_length=12)
-
-
-class ReportOutput(StrictModel):
-    title: str = Field(min_length=1, max_length=300)
-    sections: list[SectionOutput] = Field(min_length=1, max_length=12)
-    limitations: list[ShortText] = Field(default_factory=list, max_length=12)
-    next_steps: list[ShortText] = Field(default_factory=list, max_length=10)
 
 
 class AnswerOutput(StrictModel):
@@ -265,11 +214,3 @@ class ComparisonDifferenceOutput(StrictModel):
 class ComparisonOutput(StrictModel):
     cells: list[ComparisonCellOutput] = Field(min_length=1, max_length=30)
     differences: list[ComparisonDifferenceOutput] = Field(default_factory=list, max_length=6)
-
-
-class ScheduleInput(StrictModel):
-    enabled: bool = False
-    interval_hours: int = Field(default=168, ge=6, le=720)
-    question: str = Field(min_length=1, max_length=6000)
-    allow_web: bool = True
-    max_model_calls: int = Field(default=8, ge=4, le=20)

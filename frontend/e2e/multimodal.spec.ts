@@ -38,9 +38,11 @@ test('real PDF upload, page text retrieval and authenticated original page previ
     .locator('summary')
     .filter({ hasText: /^查看 \d+ 条证据/ })
     .click();
-  await expect(page.getByText('Vector retrieval benchmark alpha')).toBeVisible();
-  await page.getByText('查看论文原页', { exact: true }).click();
-  const preview = page.getByRole('img', { name: 'Multimodal E2E Fixture第 1 页原图' });
+  const evidence = page.getByRole('article');
+  await expect(evidence.getByText('Vector retrieval benchmark alpha')).toBeVisible();
+  await evidence.getByRole('button', { name: '查看论文原页', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Multimodal E2E Fixture' });
+  const preview = dialog.getByRole('img', { name: 'Multimodal E2E Fixture第 1 页原图' });
   await expect(preview).toBeVisible();
   expect(await preview.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
   const image = await request.get(`/api/projects/${project.id}/documents/${source.id}/pages/1/image`, {

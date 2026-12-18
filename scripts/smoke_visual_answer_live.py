@@ -43,8 +43,6 @@ def main():
             "embedding_model": MODEL_ID if args.embedding else "",
             "embedding_base_url": embedding_url,
             "ranker_path": "",
-            "cross_encoder_path": "",
-            "cross_encoder_url": "",
             "colsmol_adapter_dir": str(ROOT / "models/colsmol-500m-local-0aaa9726") if args.colsmol else "",
             "colsmol_base_dir": str(ROOT / "models/colsmol-base-650243e9") if args.colsmol else "",
             "visual_device": "cuda" if args.colsmol else "cpu",

@@ -159,8 +159,6 @@ def main():
             "data_dir": out / "isolated-data",
             "embedding_model": "",
             "embedding_base_url": "",
-            "cross_encoder_url": "",
-            "cross_encoder_path": "",
             "multimodal_reranker_url": "",
             "multimodal_reranker_path": "",
             "model_name": "deepseek-flash",

@@ -80,6 +80,7 @@ describe('paper page retrieval', () => {
   });
 
   it('allows a picture-only query and disables it for the text-only mode', async () => {
+    vi.stubEnv('VITE_IMAGE_QUERY', '1');
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/status'))
         return response({ configured: true, model: 'local', documents: [] });

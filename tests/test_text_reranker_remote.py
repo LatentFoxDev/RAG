@@ -143,12 +143,10 @@ def test_text_model_uses_exact_query_and_document_input(tmp_path, monkeypatch):
     assert service.model is handle.model
 
 
-def test_settings_report_the_two_rerankers_without_exposing_tokens(tmp_path):
+def test_settings_report_the_multimodal_reranker_without_exposing_tokens(tmp_path):
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
-        cross_encoder_url="http://127.0.0.1:18895",
-        cross_encoder_token=SecretStr(TOKEN),
         multimodal_reranker_url="http://127.0.0.1:18894",
         multimodal_reranker_token=SecretStr(TOKEN),
     )
@@ -156,12 +154,11 @@ def test_settings_report_the_two_rerankers_without_exposing_tokens(tmp_path):
         response = client.get("/api/settings")
     assert response.status_code == 200
     body = response.json()
-    assert body["cross_encoder_configured"] and body["cross_encoder_remote"]
     assert body["multimodal_reranker_configured"] and body["multimodal_reranker_remote"]
     assert TOKEN not in response.text
 
 
 @pytest.mark.parametrize("url", ["http://example.org", "https://127.0.0.1", "http://localhost/path"])
-def test_text_service_url_requires_a_loopback_tunnel(url):
+def test_multimodal_service_url_requires_a_loopback_tunnel(url):
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, cross_encoder_url=url)
+        Settings(_env_file=None, multimodal_reranker_url=url)

@@ -2,7 +2,7 @@
 
 ## 实现与使用
 
-配置 DeepSeek 官方 HTTPS 接口、模型名称和 API 密钥后，向包含 PDF 原件的课题提问时，“循证问答”会调用已有的统一检索：文字检索和已配置的页面视觉检索、融合、可选多模态重排。系统按排序选择最多 8 条资料，其中最多 4 张 PDF 原页，和问题一起交给 `deepseek-flash`；回答模型的名称可用 `RESEARCH_VISUAL_ANSWER_MODEL_NAME` 配置，当前仅自动启用官方 `deepseek-flash`。普通纯文字课题仍走原文字问答。
+配置 DeepSeek 官方 HTTPS 接口、模型名称和 API 密钥后，向包含 PDF 原件的课题提问时，“循证问答”会执行文字检索、已配置的页面视觉检索、融合和可选多模态重排。系统按排序选择最多 8 条资料，和问题一起交给 `deepseek-flash`。入选的每条 PDF 页面证据可同时包含一张原页图和页面文字。回答模型的名称可用 `RESEARCH_VISUAL_ANSWER_MODEL_NAME` 配置，当前仅自动启用官方 `deepseek-flash`。普通纯文字课题仍走原文字问答。
 
 DeepSeek 视觉回答使用现有主模型的 API 密钥；检索阶段已有的 Qwen 重排器仍是独立的可选组件。图片以 PNG 数据发送给 DeepSeek，回答及逐项复核均会产生 API 调用和用量。实际有没有运行语义检索、ColSmol 和重排，查看回答下方的检索提示；服务不可用时不能把保留的融合排序冒充重排结果。DeepSeek 的图片调用格式与限制见[官方视觉接口文档](https://api-docs.deepseek.com/guides/vision/)。
 

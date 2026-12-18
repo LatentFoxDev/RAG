@@ -71,9 +71,7 @@ export function DocumentsView(props: ViewProps) {
   return (
     <>
       <SectionTitle
-        eyebrow="YOUR KNOWLEDGE COLLECTION"
         title="资料库"
-        description="将原始资料保存在这里，作为每一次研究判断的起点。"
         actions={
           <>
             <Button variant="secondary" onClick={() => setImportMode('search')}>
@@ -87,19 +85,6 @@ export function DocumentsView(props: ViewProps) {
           </>
         }
       />
-      <div className="library-banner">
-        <div className="library-symbol">
-          <BookOpen size={28} />
-        </div>
-        <div>
-          <h3>已保存的研究资料</h3>
-          <p>支持 PDF、Word、文本和网页。检索保存的论文会明确标注为摘要。</p>
-        </div>
-        <span className="library-count">
-          {w.documents.length}
-          <small>份研究资料</small>
-        </span>
-      </div>
       <section className="panel">
         <div className="toolbar">
           <div className="search-input">
@@ -140,8 +125,7 @@ export function DocumentsView(props: ViewProps) {
                 <span className="row-main">
                   <strong>{doc.title}</strong>
                   <small>
-                    {doc.authors?.length ? doc.authors.slice(0, 3).join('、') : '未标注作者'}
-                    {doc.year ? ` · ${doc.year}` : ''}
+                    {[doc.authors?.slice(0, 3).join('、'), doc.year].filter(Boolean).join(' · ')}
                     <span className="row-description">{doc.content.replace(/\s+/g, ' ').slice(0, 110)}</span>
                   </small>
                 </span>
@@ -158,11 +142,9 @@ export function DocumentsView(props: ViewProps) {
         ) : (
           <EmptyState
             icon={<BookOpen size={30} />}
-            title={query || kind !== 'all' ? '没有匹配的资料' : '建立你的第一份研究资料'}
+            title={query || kind !== 'all' ? '没有匹配的资料' : '暂无资料'}
             description={
-              query || kind !== 'all'
-                ? '试试其他关键词，或调整资料类型。'
-                : '上传论文、导入网页，或直接粘贴研究笔记。资料会持久保存在当前课题中。'
+              query || kind !== 'all' ? '调整关键词或资料类型。' : '可导入 PDF、Word、Markdown、TXT 或网页。'
             }
             action={
               !query && kind === 'all' ? (
@@ -220,12 +202,7 @@ function ImportModal({
     if (ok) onClose();
   }
   return (
-    <Modal
-      wide={mode === 'search'}
-      title="为研究补充一份资料"
-      subtitle="保留原始来源，让后续结论能够回到证据。"
-      onClose={onClose}
-    >
+    <Modal wide={mode === 'search'} title="导入资料" onClose={onClose}>
       <div className="import-tabs" role="tablist" aria-label="导入方式">
         {[
           { id: 'file', label: '文件上传', icon: Upload },
@@ -273,14 +250,8 @@ function ImportModal({
               搜索
             </Button>
           </form>
-          <p className="small muted">搜索公开论文元数据。保存的是可获取的摘要，不代表已经阅读论文全文。</p>
-          {results === null ? (
-            <EmptyState
-              icon={<Search size={28} />}
-              title="寻找与问题相关的论文"
-              description="输入研究关键词，检索结果将显示作者、年份和摘要。"
-            />
-          ) : results.length === 0 ? (
+          <p className="small muted">仅保存论文摘要。</p>
+          {results === null ? null : results.length === 0 ? (
             <EmptyState
               icon={<Search size={28} />}
               title="本次未找到论文"
@@ -385,24 +356,18 @@ function ImportModal({
                 <span className="upload-icon">
                   <Upload size={28} />
                 </span>
-                <strong>{file ? file.name : '点击选择研究文件'}</strong>
+                <strong>{file ? file.name : '选择文件'}</strong>
                 <span>
                   {file ? `${(file.size / 1024).toFixed(1)} KB · 点击更换文件` : 'PDF、Word、TXT 或 Markdown'}
                 </span>
-                <small>文件将导入当前课题，由后端解析原文。</small>
               </label>
-              <p className="small muted">扫描版 PDF 可能无法直接提取文字。导入后请打开资料检查解析结果。</p>
+              <p className="small muted">文件上限 10 MB。扫描版 PDF 请先识别文字。</p>
             </>
           )}
           {mode === 'text' && (
             <>
               <Field label="资料标题">
-                <input
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="给这份笔记或摘录一个标题"
-                />
+                <input required value={title} onChange={(e) => setTitle(e.target.value)} />
               </Field>
               <Field label="原始文本">
                 <textarea
@@ -410,7 +375,7 @@ function ImportModal({
                   rows={10}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  placeholder="粘贴正文、阅读笔记或研究背景…"
+                  placeholder="粘贴正文或笔记"
                 />
               </Field>
             </>
@@ -428,9 +393,7 @@ function ImportModal({
               </Field>
               <div className="info-box">
                 <Link size={18} />
-                <p>
-                  导入公开网页的可读正文并保留来源地址。需要登录、无法访问或禁止抓取的页面可能无法导入，可改用文本或文件上传。
-                </p>
+                <p>仅支持公开网页。需要登录的内容可用「粘贴文本」导入。</p>
               </div>
             </>
           )}
@@ -588,8 +551,8 @@ export function EvidenceView({ workspace: w, settings, busy, perform, refresh, o
         <div className="panel">
           <EmptyState
             icon={<FileCheck2 size={32} />}
-            title={w.claims.length ? '没有符合条件的主张' : '证据将在调研后汇集于此'}
-            description="完成一次调研后，你可以在这里核对每条主张、查看原文，并保存人工审阅意见。"
+            title={w.claims.length ? '没有符合条件的主张' : '暂无历史证据主张'}
+            description="在这里可以核对已保存的主张、查看原文，并记录人工审阅意见。"
           />
         </div>
       )}
@@ -862,7 +825,7 @@ export function MemoryView(props: ViewProps) {
                   ? '暂无被取代的记忆'
                   : '留住那些重要的研究判断'
             }
-            description="记录课题背景、方法选择、阶段发现或待解问题。调研过程中产生的建议记忆也会出现在这里。"
+            description="记录课题背景、方法选择、阶段发现或待解问题。"
             action={
               <Button variant="secondary" onClick={() => setEditing('new')}>
                 <Plus size={15} />

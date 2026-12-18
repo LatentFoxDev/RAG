@@ -132,7 +132,6 @@ def aggregate(output: Path):
                     "text_rerank",
                     "multimodal_rerank",
                     "warnings",
-                    "multi_round",
                 )
             }
             candidates = body.get("results", [])
@@ -210,7 +209,6 @@ def aggregate(output: Path):
     trace_rows = [r["unified_trace"] for r in rows if "unified_trace" in r]
     rerank_status = Counter((r.get("multimodal_rerank") or {}).get("status", "missing") for r in trace_rows)
     text_rerank_status = Counter((r.get("text_rerank") or {}).get("status", "missing") for r in trace_rows)
-    stops = Counter((r.get("multi_round") or {}).get("stop_reason", "missing") for r in trace_rows)
     return {
         "planned_questions": len(sample["queries"]),
         "planned_documents": len(sample["documents"]),
@@ -224,7 +222,6 @@ def aggregate(output: Path):
         "unified_text_rerank_status": dict(text_rerank_status),
         "unified_qwen_status": dict(rerank_status),
         "unified_visual_used": sum(bool(r.get("visual_used")) for r in trace_rows),
-        "unified_multi_round_stop_reasons": dict(stops),
         "paired_qwen_delta_ndcg10": paper_cluster_difference(
             rows, "unified_before_qwen", "unified_after_qwen", "ndcg@10"
         ),

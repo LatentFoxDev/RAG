@@ -22,7 +22,6 @@ def configured(tmp_path):
         embedding_base_url="",
         embedding_model="",
         ranker_path="",
-        cross_encoder_path="",
     )
 
 
@@ -94,6 +93,37 @@ def test_model_check_missing_configuration_never_calls_provider(tmp_path):
     assert result.status_code == 503
     assert "尚未配置" in result.text
     assert requests == []
+
+
+def test_local_connection_check_never_falls_back_to_main_provider(tmp_path):
+    settings = configured(tmp_path)
+    requests = []
+
+    def provider(request):
+        requests.append(request)
+        body = json.loads(request.content)
+        assert str(request.url) == "http://127.0.0.1:8894/v1/chat/completions"
+        assert "authorization" not in request.headers
+        assert body["model"] == "Qwen3.5-2B"
+        assert json.loads(body["messages"][1]["content"])["data"] == {}
+        assert body["chat_template_kwargs"]["enable_thinking"] is False
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"status":"ok"}'}, "finish_reason": "stop"}]}
+        )
+
+    headers = {"Authorization": "Bearer workspace-token"}
+    path = "/api/settings/model-check?target=local"
+    transport = httpx.MockTransport(provider)
+    with TestClient(create_app(settings, ModelClient(settings, transport))) as client:
+        assert client.post(path, headers=headers).status_code == 503
+        assert client.post("/api/settings/model-check?target=invalid", headers=headers).status_code == 422
+        assert not requests
+    settings.local_answer_base_url = "http://127.0.0.1:8894/v1"
+    settings.local_answer_model_name = "Qwen3.5-2B"
+    with TestClient(create_app(settings, ModelClient(settings, transport))) as client:
+        assert client.post(path).status_code == 401
+        assert client.post(path, headers=headers).json()["status"] == "ok"
+    assert len(requests) == 1
 
 
 def test_settings_discloses_local_embedding_truncation(tmp_path):

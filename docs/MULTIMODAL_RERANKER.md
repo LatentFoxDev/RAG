@@ -22,10 +22,9 @@ RESEARCH_MULTIMODAL_RERANKER_DEVICE=cuda
 RESEARCH_MULTIMODAL_RERANKER_QUANTIZATION=nf4
 RESEARCH_MULTIMODAL_RERANKER_BATCH_SIZE=1
 RESEARCH_IMAGE_VISUAL_DEVICE=cpu
-RESEARCH_CROSS_ENCODER_ALLOW_FALLBACK=true
 ```
 
-该模式将图像处理面积限制在约 36 万像素以控制显存，整页中的细小图表或文字可能丢失，需要真实任务评估。本机设置 `RESEARCH_IMAGE_VISUAL_DEVICE=cpu`：附图相似度模型 SigLIP 使用 CPU，ColSmol 和 2B 仍按各自配置使用 GPU；这一设置已通过附图的真实浏览器测试，但附图索引可能较慢。其他显存充足的机器可设为 `inherit` 继承 `RESEARCH_VISUAL_DEVICE`。`RESEARCH_CROSS_ENCODER_ALLOW_FALLBACK=true` 可在文字 BGE 服务失败时让统一检索继续使用文字召回排序，并在响应的警告和 `trace.text_rerank` 中明确标记失败；默认值是 `false`。文字 BGE 服务恢复时仍先运行文字重排，循证问答入口保持原有行为。
+该模式将图像处理面积限制在约 36 万像素以控制显存，整页中的细小图表或文字可能丢失，需要真实任务评估。设置 `RESEARCH_IMAGE_VISUAL_DEVICE=cpu` 时，附图相似度模型 SigLIP 使用 CPU，ColSmol 和 2B 按各自的配置使用 GPU。其他显存充足的机器可设为 `inherit` 继承 `RESEARCH_VISUAL_DEVICE`。文字候选从 BM25 与语义召回的融合排序直接进入图文融合，再一起交给 Qwen 重排。
 
 已保留原始 8B，并另外生成 `models/Qwen3-VL-Reranker-8B-NF4-b212dc8c`：368 个线性层使用 NF4 双重量化，其余权重保留原精度。权重分片从约 17.53 GB 减至约 6.38 GB；由于原始权重仍保留，生成副本本身不会释放磁盘空间。19 个输出分片和量化状态已校验，文字层与视觉层各抽取一个张量完成读取后反量化检查；同一转换流程在小型 Qwen 模型上重新加载，五个图文打分与运行时 NF4 量化完全一致。**完整 8B 量化模型尚未在足够显存的设备上整体加载或评估效果。**
 

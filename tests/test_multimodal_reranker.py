@@ -54,6 +54,13 @@ def test_model_uses_the_numeric_type_supported_by_device(
 ):
     write_checkpoint(tmp_path, ["one.safetensors"])
     (tmp_path / "one.safetensors").write_bytes(b"one")
+    events = []
+
+    def mem_get_info(_):
+        free = 2_000_000_000 if "release" in events else 400_000_000
+        events.append("check")
+        return free, 2_000_000_000
+
     fake_torch = SimpleNamespace(
         float32="fp32",
         float16="fp16",
@@ -61,9 +68,10 @@ def test_model_uses_the_numeric_type_supported_by_device(
         device=lambda item: item,
         cuda=SimpleNamespace(
             is_available=lambda: True,
-            mem_get_info=lambda _: (2_000_000_000, 2_000_000_000),
+            mem_get_info=mem_get_info,
             device=lambda _: nullcontext(),
             is_bf16_supported=lambda: supports_bf16,
+            empty_cache=lambda: events.append("release"),
         ),
     )
     captured = {}
@@ -77,8 +85,11 @@ def test_model_uses_the_numeric_type_supported_by_device(
 
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=FakeCrossEncoder))
-    QwenVLReranker(str(tmp_path), device)._load()
+    reranker = QwenVLReranker(str(tmp_path), device)
+    model = reranker._load()
+    assert reranker._load() is model
     assert captured["model_kwargs"]["torch_dtype"] == expected
+    assert events == (["release", "check"] if device == "cuda:0" else [])
 
 
 def test_nf4_passes_explicit_cuda_quantization_and_limits_image_size(tmp_path, monkeypatch):

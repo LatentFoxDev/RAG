@@ -4,6 +4,7 @@ export interface Project {
   question: string;
   scope: string;
   archived: boolean;
+  demo?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -57,6 +58,8 @@ export interface AnswerSource {
   text: string;
   chunk_id?: string;
   page_number?: number;
+  pdf_sha256?: string;
+  image_sha256?: string;
   section_path?: string[];
   text_evidence?: PageTextEvidence[];
 }
@@ -155,36 +158,6 @@ export interface Memory {
   created_at: string;
   conflicts?: { memory_id: string; reason: string }[];
 }
-export type FollowupStrategy = 'gap_driven' | 'query_driven' | 'never';
-export interface FollowupDecision {
-  id: string;
-  round: number;
-  strategy?: FollowupStrategy;
-  action: 'gather' | 'verify';
-  reason: string;
-  gap_count: number;
-  remaining_model_calls: number;
-  new_evidence_count?: number;
-}
-export interface Run {
-  id: string;
-  project_id: string;
-  question: string;
-  mode: 'research' | 'update' | 'experiment';
-  followup_strategy?: FollowupStrategy;
-  max_followups?: number;
-  followup_decisions?: FollowupDecision[];
-  status: 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
-  stage: string;
-  model_calls: number;
-  tokens_used: number;
-  error: string;
-  created_at: string;
-  updated_at: string;
-  plan: string[];
-  events: { time: string; stage: string; message: string }[];
-  report_id: string | null;
-}
 export interface Report {
   id: string;
   project_id: string;
@@ -195,7 +168,16 @@ export interface Report {
   created_at: string;
   metadata: Record<string, unknown>;
 }
+export interface Conversation {
+  id: string;
+  project_id: string;
+  title: string;
+  updated_at: string;
+  pending_snapshot_id?: string | null;
+}
 export interface Message {
+  conversation_id?: string | null;
+  snapshot_id?: string;
   id: string;
   project_id: string;
   role: string;
@@ -223,26 +205,15 @@ export interface Experiment {
   notes: string;
   created_at: string;
 }
-export interface Schedule {
-  id: string;
-  enabled: boolean;
-  interval_hours: number;
-  question: string;
-  allow_web: boolean;
-  max_model_calls: number;
-  next_run_at: string | null;
-  last_run_id: string | null;
-}
 export interface Workspace {
   project: Project;
   documents: Document[];
   claims: Claim[];
   memories: Memory[];
   reports: Report[];
-  runs: Run[];
   experiments: Experiment[];
   messages: Message[];
-  schedules?: Schedule[];
+  conversations?: Conversation[];
   comparisons?: Comparison[];
 }
 export type ComparisonField =
@@ -284,6 +255,8 @@ export interface Comparison {
 }
 export interface Settings {
   model_configured: boolean;
+  answer_model_configured?: boolean;
+  local_answer_model_name?: string;
   visual_answer_configured?: boolean;
   model_name: string;
   model_base_url: string;
@@ -293,8 +266,6 @@ export interface Settings {
   embedding_note?: string;
   ranker_loaded: boolean;
   ranker_error?: string | null;
-  cross_encoder_configured?: boolean;
-  cross_encoder_remote?: boolean;
   multimodal_reranker_configured?: boolean;
   multimodal_reranker_remote?: boolean;
   api_token_required: boolean;
@@ -316,14 +287,4 @@ export interface Audit {
   after: unknown;
   created_at: string;
 }
-export type View =
-  | 'overview'
-  | 'documents'
-  | 'compare'
-  | 'research'
-  | 'evidence'
-  | 'memory'
-  | 'reports'
-  | 'experiments'
-  | 'chat'
-  | 'settings';
+export type View = 'documents' | 'chat' | 'settings';

@@ -52,6 +52,7 @@ def test_diagnostic_vector_and_rrf_use_real_scoring_path_with_offline_vectors(tm
         return [[1.0, 0.0] if "alpha" in text or "\n" not in text else [0.0, 1.0] for text in texts]
 
     monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", vectors)
+    monkeypatch.setenv("RESEARCH_CROSS_ENCODER_URL", "http://127.0.0.1:1")
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
@@ -71,8 +72,13 @@ def test_diagnostic_vector_and_rrf_use_real_scoring_path_with_offline_vectors(tm
         assert fused.json()["results"][0]["bm25_rank"] == 1
         assert fused.json()["results"][0]["semantic_rank"] == 1
         hybrid = client.post(f"/api/projects/{pid}/retrieve", json={"query": "method"})
-        assert hybrid.status_code == 503
-        assert "BGE" in hybrid.json()["detail"]
+        assert hybrid.status_code == 200, hybrid.text
+        (hit,) = hybrid.json()["results"]
+        assert hit["document_id"] == target
+        assert hit["bm25_rank"] == hit["semantic_rank"] == 1
+        unified = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "method"})
+        assert unified.status_code == 200, unified.text
+        assert unified.json()["results"][0]["document_id"] == target
 
 
 def test_local_embedding_warns_about_truncation_only_when_semantic_used(tmp_path, monkeypatch):

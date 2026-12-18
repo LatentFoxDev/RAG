@@ -60,11 +60,11 @@ def assert_revision(store, project_id, snapshot):
         _assert_revision(conn, project_id, snapshot["corpus_revision"])
 
 
-def create_snapshot(store, project_id, question, results, trace, revision):
+def create_snapshot(store, project_id, question, results, trace, revision, *, conversation_id=None):
     with store.lock, store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         _assert_revision(conn, project_id, revision)
-        return Store.put_many_in_transaction(
+        snapshot = Store.put_many_in_transaction(
             conn,
             project_id,
             [
@@ -72,6 +72,7 @@ def create_snapshot(store, project_id, question, results, trace, revision):
                     "retrieval_snapshot",
                     {
                         "question": question,
+                        "conversation_id": conversation_id,
                         "results": results,
                         "trace": trace,
                         "corpus_revision": revision,
@@ -83,6 +84,32 @@ def create_snapshot(store, project_id, question, results, trace, revision):
                 )
             ],
         )[0]
+        if conversation_id:
+            Store.touch_conversation(conn, project_id, conversation_id, question, snapshot["id"])
+        return snapshot
+
+
+def pending_retrieval(store, project_id, conversation_id):
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        conversation = Store.get_in_transaction(conn, project_id, "conversation", conversation_id)
+        sid = conversation.get("pending_snapshot_id")
+        if not sid:
+            return None
+        snapshot = Store.get_in_transaction(conn, project_id, "retrieval_snapshot", sid)
+        if snapshot.get("conversation_id") != conversation_id or snapshot.get("answer_result") is not None:
+            return None
+        if (
+            datetime.fromisoformat(snapshot["expires_at"]) <= datetime.now(timezone.utc)
+            or _revision(conn, project_id) != snapshot["corpus_revision"]
+        ):
+            return {"question": snapshot["question"], "stale": True}
+        return dict(
+            question=snapshot["question"],
+            snapshot_id=sid,
+            results=snapshot["results"],
+            trace=snapshot["trace"],
+        )
 
 
 def claim_answer(store, project_id, snapshot_id):
@@ -134,6 +161,11 @@ def commit_answer(store, project_id, snapshot_id, lease_id, result):
         snapshot["lease"] = None
         snapshot["answer_result"] = result
         snapshot["answered_at"] = now()
+        conversation_id = snapshot.get("conversation_id")
+        if conversation_id:
+            conversation = Store.get_in_transaction(conn, project_id, "conversation", conversation_id)
+            if conversation.get("pending_snapshot_id") == snapshot_id:
+                Store.touch_conversation(conn, project_id, conversation_id, snapshot["question"])
         Store.put_many_in_transaction(
             conn,
             project_id,
@@ -145,6 +177,7 @@ def commit_answer(store, project_id, snapshot_id, lease_id, result):
                         "content": snapshot["question"],
                         "citations": [],
                         "snapshot_id": snapshot_id,
+                        "conversation_id": conversation_id,
                     },
                     None,
                 ),
@@ -159,6 +192,7 @@ def commit_answer(store, project_id, snapshot_id, lease_id, result):
                         "answer_trace": result["answer_trace"],
                         "used_sources": result["used_sources"],
                         "snapshot_id": snapshot_id,
+                        "conversation_id": conversation_id,
                     },
                     None,
                 ),

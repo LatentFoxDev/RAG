@@ -1,7 +1,10 @@
 import base64
+import sys
 import threading
 from io import BytesIO
+from types import SimpleNamespace
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +13,7 @@ from reportlab.pdfgen.canvas import Canvas
 
 from research_agent.api import create_app
 from research_agent.config import Settings
+from research_agent.llm import ModelClient
 
 
 def sample_pdf(*pages):
@@ -138,32 +142,22 @@ def test_image_encoder_device_can_differ_from_document_encoder(
     assert calls == [expected]
 
 
-@pytest.fixture
-def text_reranker(workspace, monkeypatch):
-    _, app = workspace
-    app.state.settings.cross_encoder_path = "fixture"
-
-    def rerank(_query, chunks, *_args):
-        return [{**chunk, "neural_model": "fixture", "neural_score": chunk["score"]} for chunk in chunks]
-
-    monkeypatch.setattr("research_agent.neural_ranker.rerank_local", rerank)
-
-
-def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages(workspace, text_reranker):
+def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages(workspace):
     client, app = workspace
     pid = make_project(client)
     other = make_project(client, "different project")
     doc = upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red banana method"), ((0, 0, 1), "other"))).json()
     other_doc = upload_pdf(client, other, sample_pdf(((1, 0, 0), "red outside project"))).json()
-    app.state.engine.embedding = FakeEmbedding()
+    app.state.text_retrieval.embedding = FakeEmbedding()
     app.state.colsmol_encoder = FakeLateEncoder()
     endpoint = f"/api/projects/{pid}/retrieve/unified"
 
     response = client.post(endpoint, json={"query": "red banana"})
     assert response.status_code == 200, response.text
     data = response.json()
-    assert app.state.engine.embedding.calls > 0  # Real text pipeline invoked the embedding client.
+    assert app.state.text_retrieval.embedding.calls > 0  # Real text pipeline invoked the embedding client.
     assert data["trace"]["text_semantic_configured"] and data["trace"]["visual_used"]
+    assert "text_rerank" not in data["trace"]
     assert data["trace"]["indexed_now"]["visual"] == 2
     top = data["results"][0]
     assert top["kind"] == "page" and top["document_id"] == doc["id"] and top["page_number"] == 1
@@ -178,7 +172,7 @@ def test_unified_retrieval_preserves_text_hybrid_and_automatically_indexes_pages
     assert [r["id"] for r in again["results"]] == [r["id"] for r in data["results"]]
 
 
-def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspace, text_reranker):
+def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspace):
     class FakeReranker:
         identity = "fixture-reranker"
 
@@ -193,7 +187,7 @@ def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspa
     client, app = workspace
     pid = make_project(client)
     doc = upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red"), ((0, 0, 1), "blue"))).json()
-    app.state.engine.embedding = FakeEmbedding()
+    app.state.text_retrieval.embedding = FakeEmbedding()
     app.state.colsmol_encoder = FakeLateEncoder()
     app.state.multimodal_reranker = FakeReranker()
     response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red", "limit": 1})
@@ -208,6 +202,65 @@ def test_unified_multimodal_reranker_reads_pdf_images_before_final_limit(workspa
     query, documents = app.state.multimodal_reranker.inputs[0]
     assert query == {"text": "red"}
     assert all(isinstance(item["image"], Image.Image) for item in documents)
+
+
+def test_gpu_handoff_waits_for_sleep_and_releases_models(tmp_path, monkeypatch):
+    events = []
+    idle = iter([False, True, True, True, True])
+
+    def handler(request):
+        assert request.url == "http://127.0.0.1:8894/props"
+        assert "Authorization" not in request.headers
+        sleeping = next(idle, None)
+        if sleeping is None:
+            return httpx.Response(404)
+        events.append("idle" if sleeping else "busy")
+        return httpx.Response(200, json={"is_sleeping": sleeping})
+
+    class Reranker:
+        device = "cuda:0"
+        identity = "fixture"
+
+        def predict(self, query, documents):
+            assert events[-1] == "idle"
+            events.append("rerank")
+            if events.count("rerank") == 2:
+                raise RuntimeError("simulated inference failure")
+            return [1.0] * len(documents)
+
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        local_answer_base_url="http://127.0.0.1:8894/v1",
+        local_answer_model_name="fixture",
+        local_answer_share_gpu=True,
+        multimodal_reranker_path="fixture",
+    )
+    app = create_app(settings, ModelClient(settings, transport=httpx.MockTransport(handler)))
+    cuda = SimpleNamespace(empty_cache=lambda: events.append("release"))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    monkeypatch.setattr("research_agent.multimodal_reranker.QwenVLReranker", lambda *a, **k: Reranker())
+    encoder = FakeLateEncoder()
+    encoder.device = "cuda"
+    encoder.model = SimpleNamespace(to=events.append)
+    app.state.colsmol_encoder = encoder
+    cpu = FakeVisualEncoder()
+    cpu.device = "cpu"
+    app.state.visual_encoder = cpu
+    with TestClient(app) as client:
+        pid = make_project(client)
+        upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red")))
+        for expected in ("completed", "failed"):
+            response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red"})
+            assert response.json()["trace"]["multimodal_rerank"]["status"] == expected
+            assert app.state.multimodal_reranker is None
+            assert app.state.visual_encoder is cpu
+            assert events[-1] == "release"
+        blocked = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red"})
+        assert blocked.status_code == 503
+        assert "显存" in blocked.json()["detail"]
+    assert events[:6] == ["busy", "idle", "cuda", "cpu", "release", "idle"]
+    assert events.count("cuda") == events.count("rerank") == 2
 
 
 def test_unified_retrieval_uses_authenticated_remote_reranking(workspace):
@@ -243,152 +296,6 @@ def test_unified_retrieval_uses_authenticated_remote_reranking(workspace):
         thread.join(timeout=5)
 
 
-def test_unified_runs_text_reranker_before_page_fusion_and_qwen(workspace):
-    from pydantic import SecretStr
-
-    from research_agent.reranker_service import make_server
-
-    events = []
-
-    class TextModel:
-        identity = "fixture-finetuned-bge"
-
-        def predict(self, query, documents):
-            events.append("text")
-            assert query == {"text": "red"}
-            assert all("image" not in item for item in documents)
-            return [10.0 if "blue" in item["text"] else 0.0 for item in documents]
-
-    class PageModel:
-        identity = "fixture-original-qwen"
-
-        def predict(self, query, documents):
-            events.append("qwen")
-            assert events[0] == "text"
-            assert all("image" in item for item in documents)
-            return [10.0 if item["image"].getpixel((10, 10))[0] > 200 else 0.0 for item in documents]
-
-    token = "fixture-text-service-token"
-    server = make_server(
-        TextModel(),
-        token,
-        0,
-        max_documents=100,
-        max_text_chars=22001,
-        max_body_bytes=5_000_000,
-        allow_image=False,
-    )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        client, app = workspace
-        app.state.settings.cross_encoder_url = f"http://127.0.0.1:{server.server_port}"
-        app.state.settings.cross_encoder_token = SecretStr(token)
-        app.state.engine.embedding = FakeEmbedding()
-        app.state.colsmol_encoder = FakeLateEncoder()
-        app.state.multimodal_reranker = PageModel()
-        pid = make_project(client)
-        doc = upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red first"), ((0, 0, 1), "red blue"))).json()
-        response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red", "limit": 2})
-        assert response.status_code == 200, response.text
-        data = response.json()
-        assert events == ["text", "qwen"]
-        assert data["trace"]["text_rerank"]["status"] == "completed"
-        assert "fixture-finetuned-bge" in data["trace"]["text_rerank"]["rounds"][0]["model"]
-        assert data["trace"]["multimodal_rerank"]["model"] == "fixture-original-qwen"
-        assert data["results"][0]["id"] == f"{doc['id']}:p1"
-        assert data["results"][0]["ranks"]["text"] == 2
-        assert data["results"][0]["text_rerank_score"] == 0.0
-        assert data["results"][1]["ranks"]["text"] == 1
-        assert data["results"][1]["text_rerank_score"] == 10.0
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def test_unified_retrieval_never_claims_text_reranking_if_service_is_unavailable(workspace):
-    from pydantic import SecretStr
-
-    client, app = workspace
-    pid = make_project(client)
-    upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red source")))
-    app.state.settings.cross_encoder_url = "http://127.0.0.1:1"
-    app.state.settings.cross_encoder_token = SecretStr("fixture-text-service-token")
-    response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red"})
-    assert response.status_code == 503
-    assert "远程文字重排失败" in response.json()["detail"]
-
-
-def test_optional_text_reranker_fallback_reports_failure_and_continues_visual_reranking(workspace):
-    from pydantic import SecretStr
-
-    class PageModel:
-        identity = "fixture-multimodal"
-
-        def predict(self, query, documents):
-            assert all("image" in document for document in documents)
-            return [1.0] * len(documents)
-
-    client, app = workspace
-    pid = make_project(client)
-    upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red source")))
-    app.state.colsmol_encoder = FakeLateEncoder()
-    app.state.multimodal_reranker = PageModel()
-    app.state.settings.cross_encoder_url = "http://127.0.0.1:1"
-    app.state.settings.cross_encoder_token = SecretStr("fixture-text-service-token")
-    app.state.settings.cross_encoder_allow_fallback = True
-    response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red"})
-    assert response.status_code == 200
-    trace = response.json()["trace"]
-    assert trace["text_rerank"]["status"] == "failed"
-    assert trace["visual_used"] is True
-    assert trace["multimodal_rerank"]["status"] == "completed"
-    assert any("未执行 BGE 重排" in warning for warning in trace["warnings"])
-
-
-def test_failed_followup_text_reranking_is_visible_and_keeps_first_results(workspace, monkeypatch):
-    import research_agent.multi_round_retrieval as controller
-    from research_agent.neural_ranker import NeuralRankerError
-
-    client, app = workspace
-    pid = make_project(client)
-    client.post(f"/api/projects/{pid}/documents", json={"title": "doc", "content": "red evidence"})
-    app.state.settings.cross_encoder_url = "http://127.0.0.1:18895"
-    app.state.settings.model_name = "fixture-model"
-    app.state.settings.model_allow_no_key = True
-
-    async def retrieve(_pid, query, _limit):
-        if query == "followup":
-            raise NeuralRankerError("fixture unavailable")
-        return [
-            {
-                "id": "first",
-                "document_id": "doc",
-                "title": "doc",
-                "text": "red evidence",
-                "locator": "text",
-                "neural_score": 1.0,
-                "neural_model": "fixture-bge",
-            }
-        ]
-
-    async def followup(_question, first, callback, _model, *, limit):
-        with pytest.raises(NeuralRankerError):
-            await callback("followup")
-        return {"results": first[:limit], "trace": {"status": "incomplete", "stop_reason": "followup_failed"}}
-
-    monkeypatch.setattr(app.state.engine, "retrieve", retrieve)
-    monkeypatch.setattr(controller, "multi_round_search", followup)
-    response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red"})
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["results"][0]["id"] == "chunk:first"
-    assert body["trace"]["text_rerank"]["status"] == "failed"
-    assert [row["status"] for row in body["trace"]["text_rerank"]["rounds"]] == ["completed", "failed"]
-    assert any("补充检索未完成" in warning for warning in body["trace"]["warnings"])
-
-
 def test_multimodal_reranker_handles_image_queries(workspace):
     class FakeReranker:
         identity = "fixture-reranker"
@@ -408,15 +315,7 @@ def test_multimodal_reranker_handles_image_queries(workspace):
     assert response.json()["trace"]["multimodal_rerank"]["status"] == "completed"
 
 
-def test_reranking_runs_after_multiround_with_a_larger_candidate_window(workspace, monkeypatch):
-    import research_agent.multi_round_retrieval as controller
-
-    observed = {}
-
-    async def fake_multiround(question, first_results, retrieve, model, *, limit):
-        observed["limit"] = limit
-        return {"results": first_results[:limit], "trace": {"stop_reason": "round_limit"}}
-
+def test_reranking_uses_a_larger_candidate_window_than_final_limit(workspace):
     class FakeReranker:
         identity = "fixture-reranker"
 
@@ -424,7 +323,6 @@ def test_reranking_runs_after_multiround_with_a_larger_candidate_window(workspac
             assert len(documents) == 2
             return [0.0, 1.0]
 
-    monkeypatch.setattr(controller, "multi_round_search", fake_multiround)
     client, app = workspace
     app.state.settings.model_name = "fixture"
     app.state.settings.model_allow_no_key = True
@@ -434,7 +332,6 @@ def test_reranking_runs_after_multiround_with_a_larger_candidate_window(workspac
     upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red"), ((0, 0, 1), "blue")))
     response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red", "limit": 1})
     assert response.status_code == 200, response.text
-    assert observed["limit"] == 20
     assert response.json()["results"][0]["page_number"] == 2
 
 
@@ -524,7 +421,7 @@ def test_unified_failed_embedding_does_not_silently_claim_hybrid(workspace):
     client, app = workspace
     pid = make_project(client)
     upload_pdf(client, pid, sample_pdf(((1, 0, 0), "red method")))
-    app.state.engine.embedding = BrokenEmbedding()
+    app.state.text_retrieval.embedding = BrokenEmbedding()
     app.state.colsmol_encoder = FakeLateEncoder()
     result = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "red"})
     assert result.status_code == 503
@@ -576,11 +473,7 @@ def test_unified_validates_visual_query_before_indexing(workspace):
     assert app.state.colsmol_encoder.calls == 0
 
 
-def test_unified_followup_reuses_visual_index_and_does_not_repeat_image_query(workspace, monkeypatch):
-    from pydantic import SecretStr
-
-    from research_agent.multi_round_retrieval import RetrievalReflection
-
+def test_unified_search_uses_the_original_query_without_a_generation_call(workspace, monkeypatch):
     class CountingLate(FakeLateEncoder):
         def __init__(self):
             super().__init__()
@@ -598,36 +491,23 @@ def test_unified_followup_reuses_visual_index_and_does_not_repeat_image_query(wo
         sample_pdf(((1, 0, 0), "red RiverModel uses Lumen."), ((0, 0, 1), "Lumen on GraniteBench.")),
     )
     app.state.settings.model_name = "fixture"
-    app.state.settings.model_api_key = SecretStr("dummy")
+    app.state.settings.model_allow_no_key = True
     app.state.colsmol_encoder = CountingLate()
 
-    async def structured(task, data, schema, before_call, on_usage, **kwargs):
-        before_call()
-        on_usage(1)
-        source = next(source for source in data["sources"] if "RiverModel" in source["text"])
-        return RetrievalReflection.model_validate(
-            {
-                "aspects": [{"aspect_id": "a", "description": "检查基准", "status": "open", "evidence": []}],
-                "next_query": {
-                    "aspect_id": "a",
-                    "query": "Lumen benchmark",
-                    "anchor_source_id": source["source_id"],
-                    "anchor_quote": "Lumen",
-                },
-            }
-        )
+    async def unexpected_model_call(*args, **kwargs):
+        pytest.fail("检索不应调用生成模型")
 
-    monkeypatch.setattr(app.state.engine.model, "structured", structured)
+    monkeypatch.setattr("research_agent.llm.ModelClient.structured", unexpected_model_call)
     encoded = base64.b64encode(image_bytes((255, 0, 0))).decode()
     response = client.post(
         f"/api/projects/{pid}/retrieve/unified", json={"query": "red", "image_base64": encoded}
     )
     assert response.status_code == 200, response.text
     value = response.json()
-    assert len(value["trace"]["multi_round"]["rounds"]) == 2
-    assert app.state.colsmol_encoder.queries == ["red", "Lumen benchmark"]
-    assert app.state.colsmol_encoder.calls == 2  # PDF pages are indexed once, not once per round.
-    assert app.state.visual_encoder.image_calls == 3  # Two page images plus the query image, only in round 1.
+    assert "multi_round" not in value["trace"]
+    assert app.state.colsmol_encoder.queries == ["red"]
+    assert app.state.colsmol_encoder.calls == 2  # Two PDF pages.
+    assert app.state.visual_encoder.image_calls == 3  # Two PDF pages and one query image.
     assert value["trace"]["indexed_now"] == {"visual": 2, "image": 2}
 
 
@@ -662,8 +542,7 @@ def test_pdf_original_atomic_dedup_and_project_isolation(workspace):
 
 
 def test_rejects_new_image_only_pdf_but_legacy_visual_index_still_works(workspace):
-    from research_agent.documents import parse_document
-    from research_agent.workflow import add_document
+    from research_agent.documents import add_document, parse_document
 
     client, app = workspace
     pid = make_project(client)

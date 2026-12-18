@@ -1,88 +1,67 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
-  ArrowRight,
   BookOpen,
   CheckCircle2,
   ChevronDown,
   CircleHelp,
   Database,
-  FileCheck2,
-  FileText,
   FlaskConical,
-  Layers3,
-  LayoutDashboard,
-  Leaf,
   LoaderCircle,
   Menu,
+  MessageSquare,
+  SquarePen,
+  Pencil,
   Plus,
   Search,
   Settings2,
-  Sparkles,
-  Workflow,
+  Trash2,
+  Cpu,
   X,
   AlertCircle,
   ExternalLink,
   PanelLeftClose,
   RefreshCw,
-  Table2,
 } from 'lucide-react';
 import { api, download, formatDate, safeUrl, TOKEN_KEY } from './api';
-import { Badge, Button, EmptyState, Field, Modal, SectionTitle } from './components';
+import { Badge, Button, Field, Modal, SectionTitle } from './components';
 import type { DocumentSelection, ViewProps } from './context';
-import type { EvidenceSpan, Project, Run, Settings, View, Workspace } from './types';
+import type { Conversation, EvidenceSpan, Project, Settings, View, Workspace } from './types';
 import { locateEvidence } from './evidenceLocation';
-import { DocumentsView, EvidenceView, MemoryView } from './KnowledgeViews';
-import { ChatView, ExperimentsView, ReportsView, ResearchView } from './ResearchViews';
-import { ComparisonView } from './ComparisonView';
+import { DocumentsView } from './KnowledgeViews';
+import { ChatView } from './ResearchViews';
 
-const primaryNavigation: { id: View; label: string; icon: typeof LayoutDashboard }[] = [
+const primaryNavigation: { id: View; label: string; icon: typeof Search }[] = [
   { id: 'chat', label: '检索问答', icon: Search },
   { id: 'documents', label: '资料库', icon: BookOpen },
 ];
-const advancedNavigation: { id: View; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: '课题概览', icon: LayoutDashboard },
-  { id: 'research', label: '调研任务', icon: Workflow },
-  { id: 'compare', label: '论文对比', icon: Table2 },
-  { id: 'evidence', label: '证据审阅', icon: FileCheck2 },
-  { id: 'memory', label: '研究记忆', icon: Layers3 },
-  { id: 'reports', label: '研究报告', icon: FileText },
-  { id: 'experiments', label: '实验记录', icon: FlaskConical },
-];
-const navigation = [...primaryNavigation, ...advancedNavigation];
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [selected, setSelected] = useState(() => localStorage.getItem('research-agent-project') || '');
+  const linkedProject = useRef(new URLSearchParams(window.location.search).get('project'));
+  const [selected, setSelected] = useState(() =>
+    linkedProject.current ? '' : localStorage.getItem('research-agent-project') || '',
+  );
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [conversationId, setConversationId] = useState(
+    () => localStorage.getItem('conversation:' + selected) || '',
+  );
+  const [chatKey, setChatKey] = useState(0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [view, setView] = useState<View>('chat');
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [projectModal, setProjectModal] = useState<'new' | 'edit' | null>(null);
+  const [deletion, setDeletion] = useState<
+    { kind: 'project'; title: string } | { kind: 'conversation'; title: string; id: string } | null
+  >(null);
   const [documentSelection, setDocumentSelection] = useState<DocumentSelection | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [demoConfirm, setDemoConfirm] = useState(false);
-  const unsavedChanges = useRef<(() => boolean) | null>(null);
-  const [pendingNavigation, setPendingNavigation] = useState<(() => void) | null>(null);
-  const pollError = useRef(false);
-
-  const registerUnsavedChanges = useCallback((check: () => boolean) => {
-    unsavedChanges.current = check;
-    return () => {
-      if (unsavedChanges.current === check) unsavedChanges.current = null;
-    };
-  }, []);
-  const requestNavigation = useCallback((action: () => void) => {
-    if (unsavedChanges.current?.()) setPendingNavigation(() => action);
-    else action();
-  }, []);
-
   const perform = useCallback(async (key: string, task: () => Promise<unknown>, success?: string) => {
     setBusy(key);
     window.dispatchEvent(new Event('research-action'));
@@ -103,10 +82,17 @@ export default function App() {
 
   const bootstrap = useCallback(async () => {
     setLoading(true);
+    const requestedId = linkedProject.current;
     try {
       const [config, list] = await Promise.all([api<Settings>('/settings'), api<Project[]>('/projects')]);
       setSettings(config);
       setProjects(list);
+      if (requestedId) {
+        const requested = list.find((p) => p.id === requestedId && !p.archived);
+        linkedProject.current = null;
+        setSelected(requested?.id || list.find((p) => !p.archived)?.id || '');
+        return;
+      }
       const existing = list.find((p) => p.id === selectedRef.current);
       if (existing) {
         const data = await api<Workspace>(`/projects/${existing.id}/workspace`);
@@ -136,9 +122,14 @@ export default function App() {
   useEffect(() => {
     setWorkspace(null);
     setDocumentSelection(null);
-    pollError.current = false;
+    setConversationId(localStorage.getItem('conversation:' + selected) || '');
     if (!selected) return;
     localStorage.setItem('research-agent-project', selected);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('project') && url.searchParams.get('project') !== selected) {
+      url.searchParams.set('project', selected);
+      window.history.replaceState(window.history.state, '', url);
+    }
     const controller = new AbortController();
     setWorkspaceLoading(true);
     api<Workspace>(`/projects/${selected}/workspace`, { signal: controller.signal })
@@ -152,72 +143,6 @@ export default function App() {
     return () => controller.abort();
   }, [selected]);
 
-  const activeRunIds =
-    workspace?.runs
-      .filter((r) => ['queued', 'running', 'paused'].includes(r.status))
-      .map((r) => r.id)
-      .join(',') || '';
-  useEffect(() => {
-    if (!selected || !activeRunIds) return;
-    let stopped = false;
-    let fetching = false;
-    const interval = window.setInterval(async () => {
-      if (fetching || document.hidden) return;
-      fetching = true;
-      try {
-        const runs = await Promise.all(
-          activeRunIds.split(',').map((id) => api<Run>(`/projects/${selected}/runs/${id}`)),
-        );
-        if (stopped) return;
-        setWorkspace((prev) =>
-          prev?.project.id === selected
-            ? { ...prev, runs: prev.runs.map((r) => runs.find((x) => x.id === r.id) || r) }
-            : prev,
-        );
-        if (runs.some((r) => ['completed', 'failed', 'cancelled'].includes(r.status))) await refresh();
-        pollError.current = false;
-      } catch (error) {
-        if (!stopped && !pollError.current) {
-          setNotice({
-            text: `任务进度暂未更新：${error instanceof Error ? error.message : '连接异常'}`,
-            error: true,
-          });
-          pollError.current = true;
-        }
-      } finally {
-        fetching = false;
-      }
-    }, 2500);
-    return () => {
-      stopped = true;
-      window.clearInterval(interval);
-    };
-  }, [selected, activeRunIds, refresh]);
-
-  const scheduleEnabled = workspace?.schedules?.some((schedule) => schedule.enabled) || false;
-  useEffect(() => {
-    if (!selected || !scheduleEnabled) return;
-    let fetching = false;
-    const interval = window.setInterval(async () => {
-      if (fetching || document.hidden) return;
-      fetching = true;
-      try {
-        await refresh();
-      } catch (error) {
-        if (!pollError.current) {
-          setNotice({
-            text: `定期更新状态暂不可用：${error instanceof Error ? error.message : '连接异常'}`,
-            error: true,
-          });
-          pollError.current = true;
-        }
-      } finally {
-        fetching = false;
-      }
-    }, 30_000);
-    return () => window.clearInterval(interval);
-  }, [selected, scheduleEnabled, refresh]);
-
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = window.setTimeout(() => setNotice(null), 6000);
@@ -229,33 +154,119 @@ export default function App() {
       setSidebarOpen(false);
       return;
     }
-    requestNavigation(() => {
-      setView(next);
-      setAdvancedOpen(advancedNavigation.some((item) => item.id === next));
-      setSidebarOpen(false);
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    });
+    setView(next);
+    setSidebarOpen(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }
   function openDocument(id: string, quote?: string, locator?: string, span?: EvidenceSpan) {
     const doc = workspace?.documents.find((d) => d.id === id);
     if (doc) setDocumentSelection({ document: doc, quote, locator, span });
     else setNotice({ text: '引用关联的资料当前不可用，请刷新课题后重试。', error: true });
   }
-  const props: ViewProps | null = workspace
-    ? {
-        workspace,
-        settings,
-        busy,
-        perform,
-        refresh,
-        navigate,
-        openDocument,
-        requestNavigation,
-        registerUnsavedChanges,
-      }
-    : null;
-  const currentTitle = navigation.find((n) => n.id === view)?.label || '设置与备份';
-  const pendingClaims = workspace?.claims.filter((c) => c.reviewed_by !== 'human').length || 0;
+  const conversations = [...(workspace?.conversations ?? [])].sort((a, b) =>
+    b.updated_at.localeCompare(a.updated_at),
+  );
+  const hasLegacy = workspace?.messages.some((message) => !message.conversation_id);
+  const legacy = conversationId === 'legacy' && Boolean(hasLegacy);
+  const current = legacy
+    ? undefined
+    : (conversations.find((item) => item.id === conversationId) ?? conversations[0]);
+  const activeId = legacy ? 'legacy' : current?.id;
+  const conversationItems = conversations.map((item) => ({ id: item.id, title: item.title || '新对话' }));
+  if (hasLegacy) conversationItems.push({ id: 'legacy', title: '原有对话' });
+
+  function rememberConversation(id: string) {
+    localStorage.setItem('conversation:' + selected, id);
+    setConversationId(id);
+  }
+
+  function openConversation(id: string) {
+    if (id !== activeId) setChatKey((key) => key + 1);
+    rememberConversation(id);
+    setNotice(null);
+    navigate('chat');
+  }
+
+  async function confirmDeletion() {
+    if (!deletion || !workspace || busy || workspace.project.id !== selected) return;
+    const base = '/projects/' + selected;
+    const success = await perform(
+      'delete',
+      async () => {
+        if (deletion.kind === 'project') {
+          await api(base, { method: 'DELETE' });
+          const remaining = projects.filter((project) => project.id !== selected);
+          const next = remaining.find((project) => !project.archived);
+          setProjects(remaining);
+          localStorage.removeItem('conversation:' + selected);
+          localStorage.removeItem('research-agent-project');
+          if (!next) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('project');
+            window.history.replaceState(window.history.state, '', url);
+          }
+          setWorkspace(null);
+          setSelected(next?.id || '');
+          navigate('chat');
+          return;
+        }
+        const { id } = deletion;
+        await api(base + '/conversations/' + id, { method: 'DELETE' });
+        setWorkspace({
+          ...workspace,
+          conversations: conversations.filter((item) => item.id !== id),
+          messages: workspace.messages.filter((message) => (message.conversation_id || 'legacy') !== id),
+        });
+        if (id === activeId || (id === 'legacy' && !current)) {
+          const next = conversationItems.find((item) => item.id !== id);
+          if (next) rememberConversation(next.id);
+          else {
+            localStorage.removeItem('conversation:' + selected);
+            setConversationId('');
+          }
+          setChatKey((key) => key + 1);
+        }
+      },
+      deletion.kind === 'project' ? '课题已删除' : '对话已删除',
+    );
+    if (success) setDeletion(null);
+  }
+
+  function updateConversation(item: Conversation) {
+    setWorkspace((previous) => {
+      if (!previous || previous.project.id !== item.project_id) return previous;
+      const others = (previous.conversations ?? []).filter((row) => row.id !== item.id);
+      return { ...previous, conversations: [item, ...others] };
+    });
+  }
+
+  async function createConversation(explicit: boolean) {
+    const item = await api<Conversation>('/projects/' + selected + '/conversations', { method: 'POST' });
+    if (selectedRef.current !== selected) throw new Error('课题已切换，请在当前课题重新提问。');
+    updateConversation(item);
+    if (explicit) openConversation(item.id);
+    else rememberConversation(item.id);
+    return item.id;
+  }
+
+  async function ensureConversationId() {
+    if (current) return current.id;
+    if (legacy || !workspace?.conversations) return undefined;
+    return createConversation(false);
+  }
+
+  const props: ViewProps | null =
+    workspace && workspace.project.id === selected
+      ? {
+          workspace,
+          settings,
+          busy,
+          perform,
+          refresh,
+          navigate,
+          openDocument,
+        }
+      : null;
 
   async function loadDemo() {
     const success = await perform(
@@ -266,7 +277,7 @@ export default function App() {
         setSelected(result.project_id);
         setView('chat');
       },
-      '教学示例已载入。示例内容仅供体验流程。',
+      '教学示例已载入',
     );
     if (success) setDemoConfirm(false);
   }
@@ -295,7 +306,8 @@ export default function App() {
           <span className="brand-mark">
             <Search size={18} />
           </span>
-          <span>RAG</span>
+          <span>知序</span>
+          {workspace?.project.demo && <span className="demo-banner">教学示例</span>}
         </a>
         <button
           className="mobile-close icon-button"
@@ -305,7 +317,6 @@ export default function App() {
           <PanelLeftClose size={20} />
         </button>
         <div className="project-switch">
-          <span className="sidebar-caption">当前课题</span>
           <div className="project-select-row">
             <select
               aria-label="选择课题"
@@ -313,10 +324,8 @@ export default function App() {
               onChange={(e) => {
                 const nextProject = e.target.value;
                 if (nextProject === selected) return;
-                requestNavigation(() => {
-                  setSelected(nextProject);
-                  setSidebarOpen(false);
-                });
+                setSelected(nextProject);
+                setSidebarOpen(false);
               }}
             >
               <option value="">选择或创建课题</option>
@@ -329,17 +338,33 @@ export default function App() {
             </select>
             <ChevronDown size={14} />
           </div>
-          <button
-            className="new-project"
-            onClick={() =>
-              requestNavigation(() => {
-                setProjectModal('new');
-              })
-            }
-          >
-            <Plus size={14} />
-            新建课题
-          </button>
+          <div className="project-actions">
+            <button className="new-project" onClick={() => setProjectModal('new')}>
+              <Plus size={14} />
+              新建课题
+            </button>
+            {props && (
+              <>
+                <button
+                  className="icon-button"
+                  aria-label="编辑课题"
+                  title="编辑课题"
+                  onClick={() => setProjectModal('edit')}
+                >
+                  <Pencil size={15} />
+                </button>
+                <button
+                  className="icon-button delete-action"
+                  aria-label="删除课题"
+                  title="删除课题"
+                  disabled={Boolean(busy)}
+                  onClick={() => setDeletion({ kind: 'project', title: props.workspace.project.title })}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </>
+            )}
+          </div>
         </div>
         <nav aria-label="主要功能">
           {primaryNavigation.map((item) => (
@@ -355,31 +380,45 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <details
-          className="advanced-navigation"
-          open={advancedOpen}
-          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
-        >
-          <summary>高级工具</summary>
-          <p>调研、审阅与实验记录</p>
-          <nav aria-label="高级工具">
-            {advancedNavigation.map((item) => (
-              <button
-                key={item.id}
-                className={`nav-item ${view === item.id ? 'active' : ''}`}
-                aria-label={item.label}
-                aria-current={view === item.id ? 'page' : undefined}
-                onClick={() => navigate(item.id)}
-              >
-                <item.icon size={17} />
-                <span>{item.label}</span>
-                {item.id === 'evidence' && pendingClaims > 0 && (
-                  <span className="nav-count">{pendingClaims}</span>
-                )}
-              </button>
-            ))}
-          </nav>
-        </details>
+        {props && (
+          <section className="conversation-list" aria-label="课题对话">
+            <button
+              type="button"
+              className="new-conversation"
+              disabled={Boolean(busy)}
+              onClick={() => void perform('conversation', () => createConversation(true))}
+            >
+              <SquarePen size={16} /> 新建对话
+            </button>
+            <div className="conversation-items">
+              {conversationItems.map((item) => (
+                <div key={item.id} className="conversation-row">
+                  <button
+                    type="button"
+                    className="conversation-item"
+                    title={item.title}
+                    aria-current={view === 'chat' && activeId === item.id ? 'page' : undefined}
+                    disabled={Boolean(busy)}
+                    onClick={() => openConversation(item.id)}
+                  >
+                    <MessageSquare size={15} />
+                    <span>{item.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button delete-action"
+                    aria-label={`删除对话「${item.title}」`}
+                    title="删除对话"
+                    disabled={Boolean(busy)}
+                    onClick={() => setDeletion({ kind: 'conversation', ...item })}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="sidebar-bottom">
           <button
             className={`nav-item ${view === 'settings' ? 'active' : ''}`}
@@ -388,29 +427,23 @@ export default function App() {
             <Settings2 size={18} />
             设置与备份
           </button>
-          <div className="local-status">
-            <span className={`status-dot ${settings ? 'online' : ''}`} />
-            {settings ? '本地工作空间' : '等待连接服务'}
-          </div>
+          {!settings && <div className="local-status">等待连接服务</div>}
         </div>
       </aside>
-      <div className={`main-shell ${view === 'chat' ? 'chat-shell' : ''}`}>
+      <div className="main-shell">
         <header className="topbar">
-          <div className="breadcrumb">
-            <button
-              className="icon-button mobile-menu"
-              aria-label="打开导航"
-              aria-controls="workspace-navigation"
-              aria-expanded={sidebarOpen}
-              onClick={() => setSidebarOpen(true)}
-            >
-              <Menu size={20} />
-            </button>
-            <strong>{currentTitle}</strong>
-          </div>
+          <button
+            className="icon-button mobile-menu"
+            aria-label="打开导航"
+            aria-controls="workspace-navigation"
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen(true)}
+          >
+            <Menu size={20} />
+          </button>
           {workspace && (
             <div className="topbar-project" title={workspace.project.title}>
-              <BookOpen size={14} />
+              {workspace.project.demo && <span className="demo-banner">教学示例工作区</span>}
               <span>{workspace.project.title}</span>
             </div>
           )}
@@ -428,17 +461,6 @@ export default function App() {
               </button>
             </div>
           )}
-          {view !== 'settings' && settings && !settings.model_configured && (
-            <div className="model-banner">
-              <span className="model-banner-icon">
-                <Sparkles size={17} />
-              </span>
-              <span>主模型尚未配置，资料导入和检索仍可使用；生成回答需要配置模型。</span>
-              <button onClick={() => navigate('settings')}>
-                查看设置 <ArrowRight size={14} />
-              </button>
-            </div>
-          )}
           {view === 'settings' ? (
             <SettingsView
               settings={settings}
@@ -450,7 +472,7 @@ export default function App() {
           ) : loading || workspaceLoading ? (
             <div className="workspace-loading" role="status">
               <LoaderCircle className="spin" size={28} />
-              <span>正在打开研究工作空间…</span>
+              <span>正在加载…</span>
             </div>
           ) : !props ? (
             <Welcome
@@ -461,23 +483,26 @@ export default function App() {
             />
           ) : (
             <>
-              {workspace?.project.title.includes('示例') && (
-                <div className="demo-banner">
-                  <FlaskConical size={15} />
-                  教学示例工作区 · 演示材料不代表真实研究结论
-                </div>
-              )}
-              {view === 'overview' && <Overview {...props} edit={() => setProjectModal('edit')} />}
               {view === 'documents' && <DocumentsView {...props} />}
-              {view === 'compare' && <ComparisonView key={workspace?.project.id} {...props} />}
-              {view === 'research' && <ResearchView {...props} />}
-              {view === 'evidence' && <EvidenceView {...props} />}
-              {view === 'memory' && <MemoryView {...props} />}
-              {view === 'reports' && <ReportsView {...props} />}
-              {view === 'experiments' && <ExperimentsView {...props} />}
               {view === 'chat' && (
-                <div className="chat-content">
-                  <ChatView key={workspace?.project.id} {...props} initialMode="retrieve" />
+                <div className="chat-content" inert={busy === 'conversation'}>
+                  <ChatView
+                    key={selected + ':' + chatKey}
+                    {...props}
+                    workspace={{
+                      ...props.workspace,
+                      messages: props.workspace.messages.filter((message) =>
+                        current ? message.conversation_id === current.id : !message.conversation_id,
+                      ),
+                    }}
+                    conversation={{
+                      current,
+                      legacy,
+                      ensureId: ensureConversationId,
+                      onRetrieved: updateConversation,
+                    }}
+                    initialMode="retrieve"
+                  />
                 </div>
               )}
             </>
@@ -508,17 +533,37 @@ export default function App() {
           }}
         />
       )}
+      {deletion && (
+        <Modal
+          title={deletion.kind === 'project' ? '删除课题？' : '删除对话？'}
+          onClose={() => !busy && setDeletion(null)}
+        >
+          <div className="delete-confirm">
+            <strong>{deletion.title}</strong>
+            <p>
+              {deletion.kind === 'project'
+                ? '课题内的所有对话、资料和索引都将永久删除，无法撤销。'
+                : '这段对话的消息和检索记录将永久删除。课题资料和其他对话会保留。'}
+            </p>
+            <div className="delete-actions">
+              <Button variant="secondary" disabled={Boolean(busy)} onClick={() => setDeletion(null)}>
+                取消
+              </Button>
+              <Button variant="danger" loading={busy === 'delete'} onClick={() => void confirmDeletion()}>
+                {deletion.kind === 'project' ? '确认删除课题' : '确认删除对话'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {demoConfirm && (
         <Modal
           title="载入教学示例"
-          subtitle="单独创建一个带「示例」标签的课题，不会覆盖已有资料。"
+          subtitle="示例课题使用虚构资料，与已有课题分开保存。"
           onClose={() => setDemoConfirm(false)}
         >
           <div className="modal-body">
-            <p className="body-copy">
-              示例包含预设资料、证据、记忆与报告，用于认识工作流程。所有演示结论都应视为教学内容。
-            </p>
-            <div className="form-actions">
+            <div className="title-actions">
               <Button variant="secondary" onClick={() => setDemoConfirm(false)}>
                 返回
               </Button>
@@ -532,28 +577,6 @@ export default function App() {
       )}
       {documentSelection && (
         <DocumentReader selection={documentSelection} onClose={() => setDocumentSelection(null)} />
-      )}
-      {pendingNavigation && (
-        <Modal title="报告还有未保存修改" onClose={() => setPendingNavigation(null)}>
-          <div className="modal-body">
-            <p className="body-copy">离开后，这些修改将被丢弃。可以留在当前报告，保存新版本后再继续。</p>
-            <div className="form-actions">
-              <Button variant="secondary" onClick={() => setPendingNavigation(null)}>
-                继续编辑
-              </Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  const proceed = pendingNavigation;
-                  setPendingNavigation(null);
-                  proceed();
-                }}
-              >
-                丢弃修改并继续
-              </Button>
-            </div>
-          </div>
-        </Modal>
       )}
     </div>
   );
@@ -572,8 +595,7 @@ function Welcome({
 }) {
   return (
     <div className="welcome">
-      <h1>创建课题，开始检索</h1>
-      <p>导入论文和文档，找到相关证据，再根据这批证据生成回答。</p>
+      <h1>论文检索与问答</h1>
       <div className="welcome-actions">
         <Button onClick={create} disabled={!connected}>
           <Plus size={17} />
@@ -590,196 +612,7 @@ function Welcome({
           </Button>
         )}
       </div>
-      <div className="welcome-workflow">
-        {[
-          { n: '01', title: '建立资料库', text: '文档、论文与网页，集中整理。', icon: BookOpen },
-          { n: '02', title: '查找证据', text: '查看相关片段与来源位置。', icon: Search },
-          { n: '03', title: '回答与核对', text: '用本次结果回答，点开引用核对原文。', icon: FileCheck2 },
-        ].map((x) => (
-          <div key={x.n}>
-            <span className="step-number">{x.n}</span>
-            <x.icon size={22} />
-            <h3>{x.title}</h3>
-            <p>{x.text}</p>
-          </div>
-        ))}
-      </div>
     </div>
-  );
-}
-
-function Overview({
-  workspace: w,
-  settings,
-  navigate,
-  openDocument,
-  edit,
-}: ViewProps & { edit: () => void }) {
-  const active = w.runs.find((r) => ['queued', 'running', 'paused'].includes(r.status));
-  const reviewed = w.claims.filter((c) => c.reviewed_by === 'human').length;
-  const stats = [
-    {
-      title: '研究资料',
-      value: w.documents.length,
-      unit: '篇',
-      icon: BookOpen,
-      view: 'documents' as View,
-      caption: '已保存资料',
-    },
-    {
-      title: '证据主张',
-      value: w.claims.length,
-      unit: '条',
-      icon: FileCheck2,
-      view: 'evidence' as View,
-      caption: `${reviewed} 条已人工审阅`,
-    },
-    {
-      title: '有效记忆',
-      value: w.memories.filter((m) => m.status === 'active').length,
-      unit: '条',
-      icon: Layers3,
-      view: 'memory' as View,
-      caption: '后续调研参考',
-    },
-    {
-      title: '报告版本',
-      value: w.reports.length,
-      unit: '版',
-      icon: FileText,
-      view: 'reports' as View,
-      caption: '查看版本记录',
-    },
-  ];
-  return (
-    <>
-      <SectionTitle
-        title="课题概览"
-        description="检索原文、运行调研，并核对生成内容。"
-        actions={
-          <Button variant="secondary" onClick={edit}>
-            编辑课题
-          </Button>
-        }
-      />
-      <section className="panel project-summary">
-        <div>
-          <h2>{w.project.title}</h2>
-          <p>{w.project.question}</p>
-        </div>
-        <div className="workspace-primary-actions">
-          <Button onClick={() => navigate('chat')}>
-            <Search size={16} />
-            打开检索问答
-          </Button>
-          <Button variant="secondary" onClick={() => navigate('research')}>
-            <Workflow size={16} />
-            {active ? '查看进行中的调研' : '规划新一轮调研'}
-          </Button>
-        </div>
-        <p className="workspace-purpose">
-          检索问答：查找资料，基于本次证据回答并核对原文。高级工具中保留调研任务与历史产出。
-        </p>
-      </section>
-      <div className="workspace-summary" aria-label="课题记录统计">
-        {stats.map((s) => (
-          <button key={s.title} onClick={() => navigate(s.view)} title={s.caption}>
-            <s.icon size={15} />
-            <span>{s.title}</span>
-            <strong>{s.value}</strong>
-            <span>{s.unit}</span>
-          </button>
-        ))}
-      </div>
-      <div className="overview-grid">
-        <section className="panel">
-          <div className="panel-heading">
-            <h2>
-              <BookOpen size={18} />
-              最近资料
-            </h2>
-            <button className="text-button" onClick={() => navigate('documents')}>
-              查看资料库
-              <ArrowRight size={14} />
-            </button>
-          </div>
-          {w.documents.length ? (
-            <div className="document-list compact">
-              {w.documents
-                .slice(-4)
-                .reverse()
-                .map((d) => (
-                  <button className="document-row" key={d.id} onClick={() => openDocument(d.id)}>
-                    <span className={`file-icon ${d.kind}`}>
-                      <FileText size={20} />
-                    </span>
-                    <span className="row-main">
-                      <strong>{d.title}</strong>
-                      <small>
-                        {d.authors?.length ? d.authors.slice(0, 2).join('、') : '本地研究资料'} ·{' '}
-                        {d.year || formatDate(d.created_at)}
-                      </small>
-                    </span>
-                    <Badge>{d.kind === 'abstract' ? '摘要' : d.kind.toUpperCase()}</Badge>
-                  </button>
-                ))}
-            </div>
-          ) : (
-            <EmptyState
-              icon={<BookOpen size={28} />}
-              title="尚未导入资料"
-              description="导入论文、文档或网页，为课题建立可靠的上下文。"
-              action={
-                <Button variant="secondary" onClick={() => navigate('documents')}>
-                  <Plus size={16} />
-                  添加资料
-                </Button>
-              }
-            />
-          )}
-        </section>
-        <section className="panel next-panel">
-          <div className="panel-heading">
-            <h2>
-              <Workflow size={18} />
-              Agent 调研
-            </h2>
-            <Badge tone={active ? 'green' : 'neutral'}>{active ? '任务进行中' : '准备就绪'}</Badge>
-          </div>
-          <div className="next-content">
-            <h3>
-              {active ? '当前任务进行中' : w.documents.length ? '基于资料规划、补检和核验' : '先导入研究资料'}
-            </h3>
-            <p>
-              {active
-                ? `当前阶段：${active.stage || '准备中'}。任务进度会自动更新。`
-                : w.documents.length
-                  ? '模型提出研究计划、缺口和查询；程序按去重、次数与调用预算决定是否补检，再核验并生成报告。'
-                  : '上传论文或保存文本后，可以使用本地检索和调研任务。'}
-            </p>
-            <Button
-              variant="secondary"
-              onClick={() => navigate(w.documents.length ? 'research' : 'documents')}
-            >
-              {w.documents.length ? '打开调研任务' : '整理课题资料'}
-              <ArrowRight size={15} />
-            </Button>
-            {!settings?.model_configured && <small className="muted">调研任务需要先配置主模型。</small>}
-          </div>
-        </section>
-      </div>
-      <details className="panel scope-details">
-        <summary>研究范围与约束</summary>
-        <p>
-          {w.project.scope ||
-            '尚未定义研究范围。补充研究对象、时间范围与排除条件，可以帮助后续调研保持聚焦。'}
-        </p>
-        <button className="text-button" onClick={edit}>
-          完善范围
-          <ArrowRight size={15} />
-        </button>
-      </details>
-    </>
   );
 }
 
@@ -798,11 +631,7 @@ function ProjectForm({
   const [question, setQuestion] = useState(project?.question || '');
   const [scope, setScope] = useState(project?.scope || '');
   return (
-    <Modal
-      title={project ? '编辑课题' : '创建研究课题'}
-      subtitle="一个清晰的问题，是研究最好的起点。"
-      onClose={onClose}
-    >
+    <Modal title={project ? '编辑课题' : '创建研究课题'} onClose={onClose}>
       <form
         className="modal-body form-stack"
         onSubmit={(e) => {
@@ -821,20 +650,14 @@ function ProjectForm({
           />
         </Field>
         <Field label="核心研究问题">
-          <textarea
-            required
-            rows={4}
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="你希望通过这项研究回答什么？"
-          />
+          <textarea required rows={4} value={question} onChange={(e) => setQuestion(e.target.value)} />
         </Field>
-        <Field label="研究范围（可选）" hint="可以描述研究对象、时间范围、对比基线与排除条件。">
+        <Field label="研究范围（可选）">
           <textarea
             rows={3}
             value={scope}
             onChange={(e) => setScope(e.target.value)}
-            placeholder="例如：关注开源模型，在同一任务集上比较…"
+            placeholder="研究对象、时间范围、对比方法"
           />
         </Field>
         <div className="form-actions">
@@ -924,34 +747,36 @@ function SettingsView({
   bootstrap: () => Promise<void>;
 }) {
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || '');
-  const [checkingModel, setCheckingModel] = useState(false);
+  const localModel = settings?.local_answer_model_name;
+  const [checkingModel, setCheckingModel] = useState<'main' | 'local' | null>(null);
   const [modelCheck, setModelCheck] = useState('');
-  const checkModel = async () => {
+  const checkModel = async (target: 'main' | 'local') => {
     if (checkingModel) return;
-    setCheckingModel(true);
+    setCheckingModel(target);
     setModelCheck('');
+    const local = target === 'local';
     try {
       const result = await api<{
         status: 'ok';
         model_calls: number;
         reported_tokens: number;
         elapsed_ms: number;
-      }>('/settings/model-check', { method: 'POST' });
+      }>(local ? '/settings/model-check?target=local' : '/settings/model-check', { method: 'POST' });
       setModelCheck(
-        `连接成功 · ${result.model_calls} 次请求 · 服务报告 ${result.reported_tokens} tokens · ${result.elapsed_ms} ms。此结果不评价回答质量。`,
+        local
+          ? `${localModel} 连接成功 · ${result.elapsed_ms} ms`
+          : `主模型连接成功 · ${result.model_calls} 次请求 · 服务报告 ${result.reported_tokens} tokens · ${result.elapsed_ms} ms。此结果不评价回答质量。`,
       );
     } catch (error) {
       setModelCheck(error instanceof Error ? error.message : '连接检测未完成，请检查服务配置。');
     } finally {
-      setCheckingModel(false);
+      setCheckingModel(null);
     }
   };
   return (
     <>
       <SectionTitle
-        eyebrow="WORKSPACE PREFERENCES"
         title="设置与备份"
-        description="查看服务能力，管理连接，并为研究资料保留一份副本。"
         actions={
           <Button variant="secondary" onClick={() => void bootstrap()}>
             <RefreshCw size={15} />
@@ -963,23 +788,33 @@ function SettingsView({
         <section className="panel">
           <div className="panel-heading">
             <h2>
-              <Sparkles size={18} />
+              <Cpu size={18} />
               模型与检索
             </h2>
-            <Badge tone={settings?.model_configured ? 'green' : 'amber'}>
-              {settings?.model_configured ? '主模型已配置' : '主模型未配置'}
+            <Badge tone={localModel || settings?.model_configured ? 'green' : 'amber'}>
+              {localModel ? '本地回答已配置' : settings?.model_configured ? '主模型已配置' : '主模型未配置'}
             </Badge>
           </div>
           <div className="settings-body">
             <dl className="settings-list">
-              <div>
-                <dt>主模型</dt>
-                <dd>{settings?.model_name || '未配置'}</dd>
-              </div>
-              <div>
-                <dt>模型服务</dt>
-                <dd>{settings?.model_base_url || '未配置'}</dd>
-              </div>
+              {localModel && (
+                <div>
+                  <dt>默认回答模型</dt>
+                  <dd>{localModel}</dd>
+                </div>
+              )}
+              {(!localModel || settings?.model_configured) && (
+                <>
+                  <div>
+                    <dt>主模型</dt>
+                    <dd>{settings?.model_name || '未配置'}</dd>
+                  </div>
+                  <div>
+                    <dt>模型服务</dt>
+                    <dd>{settings?.model_base_url || '未配置'}</dd>
+                  </div>
+                </>
+              )}
               <div>
                 <dt>论文检索</dt>
                 <dd>
@@ -1010,16 +845,6 @@ function SettingsView({
                 </dd>
               </div>
               <div>
-                <dt>文字 CrossEncoder 重排</dt>
-                <dd>
-                  {settings?.cross_encoder_configured
-                    ? settings.cross_encoder_remote
-                      ? '远程服务已配置'
-                      : '本地模型已配置'
-                    : '未配置'}
-                </dd>
-              </div>
-              <div>
                 <dt>多模态重排</dt>
                 <dd>
                   {settings?.multimodal_reranker_configured
@@ -1033,20 +858,32 @@ function SettingsView({
             {settings?.embedding_note && <p className="muted small">{settings.embedding_note}</p>}
             <div className="info-box">
               <CircleHelp size={17} />
-              <p>
-                模型凭据由本地后端的环境配置管理，网页不会读取或展示密钥。“已配置”不代表连接测试成功，服务可用性以实际请求结果为准。更新配置后重启后端，再刷新状态。未配置主模型时，可以继续整理资料、研究记忆与实验记录。
-              </p>
+              <p>“已配置”不代表连接测试成功。更改配置后请重启后端。</p>
             </div>
             <div className="form-stack">
-              <Button
-                variant="secondary"
-                disabled={!settings?.model_configured}
-                loading={checkingModel}
-                onClick={() => void checkModel()}
-              >
-                测试模型连接
-              </Button>
-              <p className="muted small">发送固定测试内容，不发送课题资料；最多调用两次，可能产生费用。</p>
+              {localModel && (
+                <Button
+                  variant="secondary"
+                  disabled={Boolean(checkingModel)}
+                  loading={checkingModel === 'local'}
+                  onClick={() => void checkModel('local')}
+                >
+                  测试本地模型连接
+                </Button>
+              )}
+              {(!localModel || settings?.model_configured) && (
+                <>
+                  <Button
+                    variant="secondary"
+                    disabled={!settings?.model_configured || Boolean(checkingModel)}
+                    loading={checkingModel === 'main'}
+                    onClick={() => void checkModel('main')}
+                  >
+                    {localModel ? '测试主模型连接' : '测试模型连接'}
+                  </Button>
+                  <p className="muted small">主模型仅发送测试内容，最多调用两次，可能产生费用。</p>
+                </>
+              )}
               {modelCheck && (
                 <p role="status" className="small">
                   {modelCheck}
@@ -1077,10 +914,7 @@ function SettingsView({
               void bootstrap();
             }}
           >
-            <Field
-              label="本地访问令牌"
-              hint="仅当后端启用访问保护时填写。这不是模型 API Key；只保存在当前浏览器会话。"
-            >
+            <Field label="本地访问令牌" hint="仅在当前浏览器会话中保存。请勿填入模型密钥。">
               <input
                 type="password"
                 autoComplete="off"
@@ -1092,9 +926,7 @@ function SettingsView({
             <Button type="submit" variant="secondary">
               保存连接
             </Button>
-            <p className="muted small">
-              后端默认监听本机地址。模型问答和调研会向已配置的模型服务发送必要的研究上下文。
-            </p>
+            <p className="muted small">问答时，模型服务会收到问题和相关证据。</p>
           </form>
         </section>
         <section className="panel">
@@ -1105,79 +937,56 @@ function SettingsView({
             </h2>
           </div>
           <div className="settings-body">
-            <p className="body-copy">
-              导出当前课题的结构化 JSON 备份，保留资料、证据、记忆、报告和研究记录；完整备份包含已保存的 PDF
-              原件。
-            </p>
+            <p className="body-copy">完整备份包含课题资料、PDF 原件和问答记录。</p>
             <div className="backup-target">
               <span className="file-icon">
                 <Database size={20} />
               </span>
               <div>
                 <strong>{workspace?.project.title || '尚未选择课题'}</strong>
-                <small>课题完整备份 · JSON</small>
+                <small>JSON</small>
               </div>
             </div>
-            <Button
-              disabled={!workspace}
-              loading={busy === 'backup'}
-              onClick={() =>
-                workspace &&
-                void perform(
-                  'backup',
-                  () =>
-                    download(
-                      `/projects/${workspace.project.id}/export`,
-                      `${workspace.project.title}-备份.json`,
-                    ),
-                  '备份已开始下载',
-                )
-              }
-            >
-              <ArrowDownToLine size={16} />
-              下载课题备份
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={!workspace}
-              loading={busy === 'text-backup'}
-              onClick={() =>
-                workspace &&
-                void perform(
-                  'text-backup',
-                  () =>
-                    download(
-                      `/projects/${workspace.project.id}/export?include_pdf=false`,
-                      `${workspace.project.title}-文字记录.json`,
-                    ),
-                  '文字记录已开始下载',
-                )
-              }
-            >
-              仅导出文字记录（不含 PDF 原件）
-            </Button>
-          </div>
-        </section>
-        <section className="panel">
-          <div className="panel-heading">
-            <h2>
-              <Leaf size={18} />
-              使用这间研究室
-            </h2>
-          </div>
-          <div className="settings-body guide-list">
-            <p>
-              <strong>01 · 先收集，再推论</strong>
-              <span>导入正文或论文摘要，为每条结论保留可追溯来源。</span>
-            </p>
-            <p>
-              <strong>02 · 主张需要审阅</strong>
-              <span>模型核验是辅助判断。打开证据原文，标注你自己的审阅意见。</span>
-            </p>
-            <p>
-              <strong>03 · 记忆持续更新</strong>
-              <span>将确认的发现和决策保存为记忆；修改会保留审计记录。</span>
-            </p>
+            <div className="backup-actions">
+              <Button
+                disabled={!workspace}
+                loading={busy === 'backup'}
+                onClick={() =>
+                  workspace &&
+                  void perform(
+                    'backup',
+                    () =>
+                      download(
+                        `/projects/${workspace.project.id}/export`,
+                        `${workspace.project.title}-备份.json`,
+                      ),
+                    '备份已开始下载',
+                  )
+                }
+              >
+                <ArrowDownToLine size={16} />
+                下载课题备份
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={!workspace}
+                loading={busy === 'text-backup'}
+                onClick={() =>
+                  workspace &&
+                  void perform(
+                    'text-backup',
+                    () =>
+                      download(
+                        `/projects/${workspace.project.id}/export?include_pdf=false`,
+                        `${workspace.project.title}-文字记录.json`,
+                      ),
+                    '文字记录已开始下载',
+                  )
+                }
+              >
+                仅导出文字记录
+              </Button>
+            </div>
           </div>
         </section>
       </div>

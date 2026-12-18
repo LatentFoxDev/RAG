@@ -30,7 +30,6 @@ def settings(tmp_path):
         embedding_base_url="",
         embedding_model="",
         ranker_path="",
-        cross_encoder_path="",
         max_auto_pdfs=0,
     )
 
@@ -259,3 +258,29 @@ def test_compare_continuously_invalid_model_json_is_not_saved(settings):
     with TestClient(create_app(settings, model)) as client:
         assert client.get(f"/api/projects/{pid}/comparisons").json() == []
     assert len(calls) == 2
+
+
+def test_chat_uses_only_that_conversations_history_including_legacy_records(settings):
+    def respond(title, data, call_number):
+        if title == "AnswerOutput":
+            return completion(answer_from_abstract(data))
+        return completion({"status": "supported", "reason": "引用支持回答。"})
+
+    model, calls = provider(settings, respond)
+    app = create_app(settings, model)
+    with TestClient(app) as client:
+        pid, _ = seed(client)
+        base = f"/api/projects/{pid}"
+        app.state.store.put(pid, "message", {"role": "user", "content": "旧问题", "citations": []})
+        a, b = [client.post(f"{base}/conversations").json()["id"] for _ in range(2)]
+        for cid, label in [(a, "甲"), (b, "乙"), (a, "追问"), (None, "旧版")]:
+            result = client.post(
+                f"{base}/chat", json={"message": label + "检索方法比较需要什么条件？", "conversation_id": cid}
+            )
+            assert result.status_code == 200
+        histories = [c["data"]["history"] for c in calls if c["schema"]["title"] == "AnswerOutput"]
+        assert histories[:2] == [[], []]
+        assert len(histories[2]) == 2 and histories[2][0]["content"].startswith("甲")
+        assert histories[3] == [dict(role="user", content="旧问题")]
+        messages = client.get(f"{base}/workspace").json()["messages"]
+        assert [m.get("conversation_id") for m in messages] == [None, a, a, b, b, a, a, None, None]

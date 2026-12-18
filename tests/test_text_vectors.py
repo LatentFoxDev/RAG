@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient
 
 from research_agent.api import create_app
 from research_agent.config import Settings
+from research_agent.documents import add_document
 from research_agent.semantic import AsyncEmbeddingClient, EmbeddingError, cached_embeddings
-from research_agent.workflow import add_document
 
 
 def settings(path, model="fixture"):
@@ -104,7 +104,9 @@ def test_preexisting_documents_reuse_legacy_cache_and_retry_missing_vectors(tmp_
         return [[0.0, 1.0] if text == missing_text else [1.0, 0.0] for text in texts]
 
     monkeypatch.setattr(AsyncEmbeddingClient, "embed", embed)
-    asyncio.run(cached_embeddings([legacy_text], app.state.engine.embedding, tmp_path / "embedding_cache"))
+    asyncio.run(
+        cached_embeddings([legacy_text], app.state.text_retrieval.embedding, tmp_path / "embedding_cache")
+    )
     locations = list((tmp_path / "embedding_cache").iterdir())
     calls.clear()
 

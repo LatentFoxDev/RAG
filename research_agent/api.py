@@ -6,12 +6,15 @@ import json
 import threading
 from contextlib import asynccontextmanager
 from time import perf_counter
+from typing import Literal
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import PROJECT_NAME, __version__
@@ -20,10 +23,10 @@ from .comparison import compare_documents
 from .config import Settings
 from .db import NotFoundError, Store, now, uid
 from .demo import seed_demo
+from .documents import add_document
 from .evidence import bind_evidence, grounded_text, source_scope
 from .exports import export_report
 from .llm import ModelClient, ModelError
-from .neural_ranker import NeuralRankerError
 from .retrieval_snapshots import SnapshotBusy, SnapshotConflict
 from .schemas import (
     AnswerFromRetrievalInput,
@@ -43,15 +46,13 @@ from .schemas import (
     QueryInput,
     ReportPatch,
     RetrievalDiagnosticInput,
-    RunCreate,
-    ScheduleInput,
     UnifiedSearchInput,
     URLInput,
 )
 from .semantic import EmbeddingError
 from .sources import SourceError
+from .text_retrieval import TextRetrieval
 from .visual_encoder import VisualModelError
-from .workflow import ResearchEngine, add_document, new_run
 
 MAX_BACKUP_PDF_BYTES = 100 * 1024 * 1024
 
@@ -61,27 +62,35 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(settings.data_dir / "research.sqlite")
     model = model or ModelClient(settings)
-    engine = ResearchEngine(store, model, settings)
-
-    @asynccontextmanager
-    async def lifespan(app):
-        from .scheduler import scheduler_loop
-
-        store.recover()
-        timer = asyncio.create_task(scheduler_loop(store, engine, settings))
-        yield
-        timer.cancel()
-        await asyncio.gather(timer, return_exceptions=True)
-        await engine.close()
-
-    app = FastAPI(title=f"{PROJECT_NAME} 科研工作台", version=__version__, lifespan=lifespan)
-    app.state.store, app.state.engine, app.state.settings = store, engine, settings
+    local_answer = None
+    if settings.local_answer_base_url:
+        local_answer = ModelClient(
+            settings.model_copy(
+                update={
+                    "model_base_url": settings.local_answer_base_url,
+                    "model_name": settings.local_answer_model_name.strip(),
+                    "model_api_key": SecretStr(""),
+                    "model_allow_no_key": True,
+                    "model_deepseek_thinking": "default",
+                    "model_max_tokens": min(settings.model_max_tokens, 1024),
+                }
+            ),
+            transport=getattr(model, "transport", None),
+            local_answer=True,
+        )
+    text_retrieval = TextRetrieval(store, settings)
+    app = FastAPI(title=f"{PROJECT_NAME} 科研工作台", version=__version__)
+    app.state.store = store
+    app.state.text_retrieval = text_retrieval
+    app.state.settings = settings
     app.state.visual_encoder = None
     app.state.colsmol_encoder = None
     app.state.multimodal_reranker = None
     visual_lock = threading.Lock()
     visual_execution_lock = threading.RLock()
     unified_lock = asyncio.Lock()
+    gpu_lock = asyncio.Lock()
+    share_gpu = settings.local_answer_share_gpu and local_answer is not None
 
     def get_visual_encoder():
         if app.state.visual_encoder is not None:
@@ -102,6 +111,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
     def get_colsmol_encoder():
         if app.state.colsmol_encoder is not None:
+            if share_gpu and getattr(app.state.colsmol_encoder, "device", "") == "cuda":
+                try:
+                    app.state.colsmol_encoder.model.to("cuda")
+                except RuntimeError as exc:
+                    raise VisualModelError("文档视觉模型无法移入显存，请检查 GPU 占用。") from exc
             return app.state.colsmol_encoder
         if not settings.colsmol_adapter_dir or not settings.colsmol_base_dir:
             raise VisualModelError("未配置文档视觉模型，请使用多模态启动方式。")
@@ -135,10 +149,71 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     )
         return app.state.multimodal_reranker
 
-    def guarded_visual(function, *args):
+    def guarded_visual(function):
         # Both models may use the same 4 GB GPU; never run their inference concurrently.
         with visual_execution_lock:
-            return function(*args)
+            try:
+                return function()
+            finally:
+                if share_gpu:
+                    release_visual_gpu()
+
+    async def run_visual(function):
+        if not share_gpu:
+            return await asyncio.to_thread(guarded_visual, function)
+        async with gpu_lock:
+            # /props 不唤醒睡眠中的 llama.cpp。上一次回答结束后等它交还显存。
+            try:
+                async with (
+                    asyncio.timeout(10),
+                    httpx.AsyncClient(trust_env=False, transport=getattr(model, "transport", None)) as client,
+                ):
+                    url = settings.local_answer_base_url.removesuffix("/v1") + "/props"
+                    while True:
+                        response = await client.get(url)
+                        if response.status_code != 503:
+                            props = response.raise_for_status().json()
+                            if isinstance(props, dict) and props.get("is_sleeping") is True:
+                                break
+                        await asyncio.sleep(0.15)
+            except (TimeoutError, ValueError, httpx.HTTPError) as exc:
+                raise VisualModelError("未能确认本地回答模型已释放显存，请稍后重试。") from exc
+            return await asyncio.to_thread(guarded_visual, function)
+
+    def release_visual_gpu():
+        import gc
+
+        # ColSmol 可在内存中保留权重，量化重排器则重新加载以免破坏 NF4 状态。
+        encoder = app.state.colsmol_encoder
+        if getattr(encoder, "device", "") == "cuda":
+            try:
+                encoder.model.to("cpu")
+            except RuntimeError:
+                # 内存不足时丢弃缓存，下一次检索重新加载。
+                app.state.colsmol_encoder = None
+                del encoder
+        for name in ("visual_encoder", "multimodal_reranker"):
+            if str(getattr(getattr(app.state, name), "device", "")).startswith("cuda"):
+                setattr(app.state, name, None)
+        # PyTorch 的分配器不会主动把空闲缓存交给另一个进程。
+        import torch
+
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    @asynccontextmanager
+    async def answer_device(client):
+        if not share_gpu or client is not local_answer:
+            yield
+            return
+        async with gpu_lock:
+            # asyncio 请求取消后，已启动的检索线程仍可能在释放权重。
+            await asyncio.to_thread(wait_visual_worker)
+            yield
+
+    def wait_visual_worker():
+        with visual_execution_lock:
+            pass
 
     def deepseek_vision_enabled():
         endpoint = urlparse(settings.model_base_url)
@@ -205,7 +280,6 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         return JSONResponse({"detail": str(exc)}, status_code=503)
 
     @app.exception_handler(EmbeddingError)
-    @app.exception_handler(NeuralRankerError)
     @app.exception_handler(VisualModelError)
     async def embedding_failure(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=503)
@@ -236,25 +310,25 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         url = urlparse(settings.model_base_url)
         return dict(
             model_configured=settings.model_configured,
-            visual_answer_configured=deepseek_vision_enabled(),
+            answer_model_configured=local_answer is not None or settings.model_configured,
+            local_answer_model_name=local_answer.settings.model_name if local_answer is not None else "",
+            visual_answer_configured=local_answer is not None or deepseek_vision_enabled(),
             model_name=settings.model_name,
             model_base_url=f"{url.scheme}://{url.hostname or ''}"
             + (f":{url.port}" if url.port else "")
             + url.path,
             search_provider="arXiv / Crossref / Europe PMC",
             search_configured=True,
-            embedding_model=settings.embedding_model if engine.embedding else "",
+            embedding_model=settings.embedding_model if text_retrieval.embedding else "",
             embedding_note=(
                 "本地 MiniLM 使用前 128 个 token（含特殊 token）；较长文本的后续部分不会进入向量。"
-                if engine.embedding is not None and settings.embedding_model == MODEL_ID
+                if text_retrieval.embedding is not None and settings.embedding_model == MODEL_ID
                 else "长文本模式将片段分窗口后加权平均；其检索效果仍需单独评测。"
-                if engine.embedding is not None and settings.embedding_model == LONG_MODEL_ID
+                if text_retrieval.embedding is not None and settings.embedding_model == LONG_MODEL_ID
                 else ""
             ),
             ranker_loaded=ranker_loaded,
             ranker_error=ranker_error,
-            cross_encoder_configured=bool(settings.cross_encoder_url or settings.cross_encoder_path),
-            cross_encoder_remote=bool(settings.cross_encoder_url),
             multimodal_reranker_configured=bool(
                 settings.multimodal_reranker_url or settings.multimodal_reranker_path
             ),
@@ -266,14 +340,17 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 web_import=True,
                 training=True,
                 persistent_memory=True,
-                semantic_search=engine.embedding is not None,
+                semantic_search=text_retrieval.embedding is not None,
             ),
         )
 
     @app.post("/api/settings/model-check")
-    async def check_model_connection():
+    async def check_model_connection(target: Literal["main", "local"] = "main"):
         # Deliberately opt-in: this sends a fixed synthetic prompt and can incur charges.
         # Do not include stored documents, model output, upstream errors, or credentials.
+        client = local_answer if target == "local" else model
+        if client is None:
+            raise HTTPException(503, "尚未配置本地回答模型。")
         started = perf_counter()
         calls = 0
         tokens = 0
@@ -286,13 +363,14 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             nonlocal tokens
             tokens += value
 
-        await model.structured(
-            task='连接检测：只返回 {"status":"ok"}。',
-            payload={},
-            schema=ModelConnectionOutput,
-            before_call=count_call,
-            on_usage=count_usage,
-        )
+        async with answer_device(client):
+            await client.structured(
+                task='连接检测：只返回 {"status":"ok"}。',
+                payload={},
+                schema=ModelConnectionOutput,
+                before_call=count_call,
+                on_usage=count_usage,
+            )
         return {
             "status": "ok",
             "model_calls": calls,
@@ -315,6 +393,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         store.audit(pid, "project_updated", pid, before, result)
         return result
 
+    @app.delete("/api/projects/{pid}")
+    def delete_project(pid: str):
+        store.delete_project(pid)
+        return {"deleted": True}
+
     @app.get("/api/projects/{pid}/workspace")
     async def workspace(pid: str):
         return dict(
@@ -327,21 +410,45 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     ("memories", "memory"),
                     ("comparisons", "comparison"),
                     ("reports", "report"),
-                    ("runs", "run"),
                     ("experiments", "experiment"),
                     ("messages", "message"),
-                    ("schedules", "schedule"),
+                    ("conversations", "conversation"),
                 )
             },
         )
+
+    @app.post("/api/projects/{pid}/conversations", status_code=201)
+    async def create_conversation(pid: str):
+        return store.put(pid, "conversation", dict(title="", updated_at=now(), pending_snapshot_id=None))
+
+    @app.delete("/api/projects/{pid}/conversations/{cid}")
+    def delete_conversation(pid: str, cid: str):
+        store.delete_conversation(pid, cid)
+        return {"deleted": True}
+
+    @app.get("/api/projects/{pid}/conversations/{cid}/retrieval")
+    async def conversation_retrieval(pid: str, cid: str):
+        from .retrieval_snapshots import pending_retrieval
+
+        return await asyncio.to_thread(pending_retrieval, store, pid, cid)
 
     @app.post("/api/demo")
     async def demo():
         return {"project_id": seed_demo(store)}
 
+    def answer_backend(*, visual=False):
+        if local_answer is not None:
+            return local_answer, local_answer.settings.model_name
+        if visual and settings.model_name != settings.visual_answer_model_name:
+            vision_settings = settings.model_copy(update={"model_name": settings.visual_answer_model_name})
+            return ModelClient(
+                vision_settings, transport=getattr(model, "transport", None)
+            ), settings.visual_answer_model_name
+        return model, settings.model_name
+
     def queue_document_text_index(pid: str, document: dict, background: BackgroundTasks):
-        if engine.embedding is not None:
-            background.add_task(engine.index_document_text, pid, document["id"])
+        if text_retrieval.embedding is not None:
+            background.add_task(text_retrieval.index_document_text, pid, document["id"])
         return document
 
     @app.post("/api/projects/{pid}/documents", status_code=201)
@@ -408,11 +515,10 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
 
     @app.post("/api/projects/{pid}/retrieve")
     async def retrieve(pid: str, data: QueryInput):
-        return dict(results=await engine.retrieve(pid, data.query, data.limit))
+        return dict(results=await text_retrieval.retrieve(pid, data.query, data.limit))
 
     @app.post("/api/projects/{pid}/retrieve/unified")
     async def unified_retrieve(pid: str, data: UnifiedSearchInput):
-        from .multi_round_retrieval import multi_round_search
         from .multimodal import CANDIDATE_LIMIT, _decode_image, _read_page_rows, index_document, search_pages
         from .multimodal_late import index_late_document, search_late_pages
         from .multimodal_reranker import MultimodalRerankerError, rerank_candidates
@@ -420,6 +526,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         from .unified_retrieval import fuse_results
 
         store.project(pid)
+        if data.conversation_id:
+            store.get(pid, "conversation", data.conversation_id)
         revision = corpus_revision(store, pid)
         query = data.query.strip()
         query_image = _decode_image(data.image_base64)  # Validate before loading models or executing search.
@@ -430,15 +538,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         pages = await asyncio.to_thread(_read_page_rows, store, pid)
         document_ids = list(dict.fromkeys(page["document_id"] for page in pages))
         has_chunks = bool(store.list(pid, "chunk"))
-        if query and engine.embedding is None and has_chunks:
+        if query and text_retrieval.embedding is None and has_chunks:
             warnings.append("文字语义模型未启用，本次文字检索仅使用词面匹配。请使用多模态启动方式。")
         indexed_now = {"visual": 0, "image": 0}
         visual_used = False
         image_used = False
-        visual_index_ready = False
-        text_rerank_rounds = []
-        text_rerank_configured = bool(settings.cross_encoder_url or settings.cross_encoder_path)
-        text_rerank_unavailable = False
         reranker_configured = bool(
             settings.multimodal_reranker_url
             or settings.multimodal_reranker_path
@@ -448,67 +552,31 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             max(data.limit, settings.multimodal_reranker_candidates) if reranker_configured else data.limit
         )
 
-        async def retrieve_round(current_query, *, include_image=False):
-            nonlocal visual_used, image_used, visual_index_ready, text_rerank_unavailable
-            try:
-                if not current_query:
-                    text_chunks = []
-                elif text_rerank_unavailable:
-                    text_chunks = await engine.retrieve(
-                        pid, current_query, CANDIDATE_LIMIT, skip_cross_encoder=True
-                    )
-                else:
-                    text_chunks = await engine.retrieve(pid, current_query, CANDIDATE_LIMIT)
-            except NeuralRankerError:
-                text_rerank_rounds.append({"status": "failed", "candidates": 0})
-                if not settings.cross_encoder_allow_fallback:
-                    raise
-                text_rerank_unavailable = True
-                warnings.append("文字重排服务不可用，本次保留文字召回排序并继续检索；未执行 BGE 重排。")
-                text_chunks = await engine.retrieve(
-                    pid, current_query, CANDIDATE_LIMIT, skip_cross_encoder=True
-                )
-            if current_query and text_rerank_configured and not text_rerank_unavailable:
-                verified = bool(text_chunks) and all(
-                    "neural_score" in chunk and "neural_model" in chunk for chunk in text_chunks
-                )
-                text_rerank_rounds.append(
-                    {
-                        "status": "completed"
-                        if verified
-                        else "no_candidates"
-                        if not text_chunks
-                        else "unverified",
-                        "candidates": len(text_chunks),
-                        "model": text_chunks[0].get("neural_model") if verified else None,
-                    }
-                )
+        async with unified_lock:
+            text_chunks = await text_retrieval.retrieve(pid, query, CANDIDATE_LIMIT) if query else []
             visual_results, image_results = [], []
 
             def visual_search():
-                nonlocal visual_index_ready
                 encoder = get_colsmol_encoder()
                 # Reject unsupported queries before the potentially lengthy indexing step.
-                query_vector = encoder.encode_query(current_query)
-                if not visual_index_ready:
-                    for document_id in document_ids:
-                        indexed_now["visual"] += index_late_document(store, pid, document_id, encoder)[
-                            "indexed_now"
-                        ]
-                    visual_index_ready = True
+                query_vector = encoder.encode_query(query)
+                for document_id in document_ids:
+                    indexed_now["visual"] += index_late_document(store, pid, document_id, encoder)[
+                        "indexed_now"
+                    ]
                 return search_late_pages(
-                    store, pid, current_query, CANDIDATE_LIMIT, encoder, query_vector=query_vector
+                    store, pid, query, CANDIDATE_LIMIT, encoder, query_vector=query_vector
                 )
 
-            if current_query and pages:
+            if query and pages:
                 if app.state.colsmol_encoder is None and not (
                     settings.colsmol_adapter_dir and settings.colsmol_base_dir
                 ):
                     warnings.append("文档视觉模型未启用，本次无法检索 PDF 图表和页面视觉信息。")
                 else:
-                    visual = await asyncio.to_thread(guarded_visual, visual_search)
+                    visual = await run_visual(visual_search)
                     visual_results = visual["results"]
-                    visual_used = visual_used or bool(visual_results)
+                    visual_used = bool(visual_results)
                     warnings.extend(visual["trace"]["warnings"])
 
             def image_search():
@@ -517,62 +585,18 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     indexed_now["image"] += index_document(store, pid, document_id, encoder)["indexed_now"]
                 return search_pages(store, pid, "", data.image_base64, "visual", CANDIDATE_LIMIT, encoder)
 
-            if include_image and data.image_base64 is not None:
+            if query_image is not None:
                 if not pages:
                     warnings.append("当前课题没有保存 PDF 原件，以图检索没有可搜索的页面。")
                 else:
-                    images = await asyncio.to_thread(guarded_visual, image_search)
+                    images = await run_visual(image_search)
                     image_results = images["results"]
-                    image_used = image_used or bool(image_results)
+                    image_used = bool(image_results)
                     warnings.extend(images["trace"]["warnings"])
                     if settings.image_visual_device == "cpu":
                         warnings.append("图片相似度模型当前使用 CPU，以减少显存占用。")
-            return fuse_results(text_chunks, pages, visual_results, image_results, limit=CANDIDATE_LIMIT)
+            results = fuse_results(text_chunks, pages, visual_results, image_results, limit=candidate_limit)
 
-        async def guarded_round(current_query, *, include_image=False):
-            # Serialize local indexing/search, but do not hold the GPU lock while waiting for the model API.
-            async with unified_lock:
-                return await retrieve_round(current_query, include_image=include_image)
-
-        first_results = await guarded_round(query, include_image=True)
-        if query and (pages or has_chunks) and settings.model_configured:
-            outcome = await multi_round_search(
-                query, first_results, guarded_round, model, limit=candidate_limit
-            )
-            results, multi_trace = outcome["results"], outcome["trace"]
-            if multi_trace["stop_reason"] == "model_error":
-                warnings.append("补检控制模型调用或输出校验未完成，已保留成功的检索轮次；不能视为证据充分。")
-            elif multi_trace["stop_reason"] == "review_error":
-                warnings.append("模型证据复核未完成，已保留成功的检索结果；不能视为证据充分。")
-            elif multi_trace["stop_reason"] == "followup_failed":
-                warnings.append("补充检索未完成，已保留之前成功的结果；不能视为证据充分。")
-        else:
-            results = first_results[:candidate_limit]
-            reason = (
-                "image_only"
-                if not query
-                else "empty_corpus"
-                if not pages and not has_chunks
-                else "model_unavailable"
-            )
-            multi_trace = {
-                "status": "not_run",
-                "stop_reason": reason,
-                "model_attempts": 0,
-                "model_tokens": None,
-                "aspects": [],
-                "rounds": [
-                    {
-                        "round": 1,
-                        "query": query,
-                        "gap": None,
-                        "candidates": len(first_results),
-                        "new_top20": None,
-                    }
-                ],
-            }
-            if reason == "model_unavailable":
-                warnings.append("主模型未配置，本次仅完成首轮检索，未执行多轮补检。")
         rerank_trace = {"status": "not_run", "reason": "not_configured", "candidates": 0}
         if reranker_configured and results:
             try:
@@ -590,7 +614,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     )
 
                 async with unified_lock:
-                    results, rerank_trace = await asyncio.to_thread(guarded_visual, run_reranker)
+                    results, rerank_trace = await run_visual(run_reranker)
             except (MultimodalRerankerError, ValueError, OSError) as exc:
                 warnings.append(f"多模态重排未完成：{exc} 已保留原检索排序。")
                 rerank_trace = {"status": "failed", "reason": "rerank_failed", "candidates": len(results)}
@@ -604,39 +628,22 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         retrieval = {
             "results": results,
             "trace": {
-                "text_semantic_configured": engine.embedding is not None,
+                "text_semantic_configured": text_retrieval.embedding is not None,
                 "visual_used": visual_used,
                 "image_used": image_used,
                 "pages": len(pages),
                 "indexed_now": indexed_now,
                 "elapsed_ms": round((perf_counter() - started) * 1000),
                 "warnings": list(dict.fromkeys(warnings)),
-                "text_rerank": {
-                    "status": (
-                        "not_run"
-                        if not text_rerank_rounds
-                        else "failed"
-                        if any(row["status"] == "failed" for row in text_rerank_rounds)
-                        else "unverified"
-                        if any(row["status"] == "unverified" for row in text_rerank_rounds)
-                        else "completed"
-                        if any(row["status"] == "completed" for row in text_rerank_rounds)
-                        else "not_run"
-                    ),
-                    "reason": "image_only"
-                    if not query
-                    else "not_configured"
-                    if not text_rerank_configured
-                    else None,
-                    "remote": bool(settings.cross_encoder_url),
-                    "rounds": text_rerank_rounds,
-                },
-                "multi_round": multi_trace,
                 "multimodal_rerank": rerank_trace,
                 "multimodal_rerank_remote": bool(settings.multimodal_reranker_url),
             },
         }
-        snapshot = create_snapshot(store, pid, query, results, retrieval["trace"], revision)
+        snapshot = create_snapshot(
+            store, pid, query, results, retrieval["trace"], revision, conversation_id=data.conversation_id
+        )
+        if data.conversation_id:
+            retrieval["conversation"] = store.get(pid, "conversation", data.conversation_id)
         retrieval["snapshot_id"] = snapshot["id"]
         return retrieval
 
@@ -656,27 +663,32 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             return snapshot["answer_result"]
         try:
             async with asyncio.timeout(ANSWER_TIMEOUT_SECONDS):
-                if not settings.model_configured:
-                    raise ModelError("尚未配置回答模型；检索结果已保留，配置模型后可重试。")
+                if local_answer is None and not settings.model_configured:
+                    raise ModelError("尚未配置回答模型。检索结果已保留，配置模型后可重试。")
                 sources, images = await asyncio.to_thread(
-                    prepare_sources, store, pid, snapshot["results"], include_images=deepseek_vision_enabled()
+                    prepare_sources,
+                    store,
+                    pid,
+                    snapshot["results"],
+                    include_images=local_answer is not None or deepseek_vision_enabled(),
                 )
                 assert_revision(store, pid, snapshot)
                 if not sources:
                     raise ValueError("本批结果没有可用于回答的原文或页面，请重新检索。")
-                answer_model = model
-                answer_model_name = settings.model_name
-                if images and settings.model_name != settings.visual_answer_model_name:
-                    vision_settings = settings.model_copy(
-                        update={"model_name": settings.visual_answer_model_name}
-                    )
-                    answer_model = ModelClient(vision_settings, transport=getattr(model, "transport", None))
-                    answer_model_name = settings.visual_answer_model_name
-                # No retrieval, memory search, or previous answer expands the inspected evidence batch.
+                answer_model, answer_model_name = answer_backend(visual=bool(images))
+                # Only the snapshot supplies evidence. History can clarify a follow-up question.
                 documents = store.list(pid, "document")
-                result = await answer_from_sources(
-                    answer_model, snapshot["question"], sources, images, documents
-                )
+                async with answer_device(answer_model):
+                    result = await answer_from_sources(
+                        answer_model,
+                        snapshot["question"],
+                        sources,
+                        images,
+                        documents,
+                        history=store.conversation_history(pid, snapshot["conversation_id"])
+                        if snapshot.get("conversation_id")
+                        else [],
+                    )
                 result.update(snapshot_id=snapshot["id"], used_sources=sources)
                 result["answer_trace"].update(
                     model=answer_model_name,
@@ -698,7 +710,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         store.project(pid)
         encoder = app.state.visual_encoder
         if encoder is None and settings.visual_model_dir:
-            encoder = await asyncio.to_thread(guarded_visual, get_visual_encoder)
+            encoder = await run_visual(get_visual_encoder)
         return {
             "configured": encoder is not None,
             "model": encoder.identity if encoder is not None else None,
@@ -721,7 +733,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         def run():
             return index_document(store, pid, document_id, get_visual_encoder())
 
-        return await asyncio.to_thread(guarded_visual, run)
+        return await run_visual(run)
 
     @app.post("/api/projects/{pid}/multimodal/colsmol/index/{document_id}")
     async def multimodal_late_index(pid: str, document_id: str):
@@ -732,7 +744,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         def run():
             return index_late_document(store, pid, document_id, get_colsmol_encoder())
 
-        return await asyncio.to_thread(guarded_visual, run)
+        return await run_visual(run)
 
     @app.post("/api/projects/{pid}/multimodal/retrieve")
     async def multimodal_retrieve(pid: str, data: MultimodalSearchInput):
@@ -750,7 +762,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                     store, pid, data.query, data.limit, get_colsmol_encoder(), data.document_ids
                 )
 
-            return await asyncio.to_thread(guarded_visual, run_late)
+            return await run_visual(run_late)
 
         def run():
             encoder = get_visual_encoder() if data.mode != "lexical" else None
@@ -758,7 +770,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 store, pid, data.query, data.image_base64, data.mode, data.limit, encoder, data.document_ids
             )
 
-        return await asyncio.to_thread(guarded_visual, run)
+        return await run_visual(run)
 
     @app.get("/api/projects/{pid}/documents/{document_id}/pages/{page_number}/image")
     async def pdf_page_image(
@@ -805,7 +817,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 raise ValueError("请选择至少一篇资料，且不能重复选择。")
             for doc_id in data.document_ids:
                 store.get(pid, "document", doc_id)
-        if data.mode != "bm25" and engine.embedding is None:
+        if data.mode != "bm25" and text_retrieval.embedding is None:
             raise EmbeddingError("向量或混合检索诊断需要先配置 Embedding 服务；未执行词面替代。")
         documents = store.list(pid, "document")
         selected_ids = {
@@ -819,10 +831,10 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         pool = await retrieve_pool(
             data.query,
             chunks,
-            engine.embedding if data.mode != "bm25" else None,
+            text_retrieval.embedding if data.mode != "bm25" else None,
             settings.data_dir / "embedding_cache",
             snapshot=snapshot,
-            vector_index=engine.text_vectors,
+            vector_index=text_retrieval.text_vectors,
             project_id=pid,
         )
         results = rank_pool(pool, data.limit, data.mode)
@@ -830,7 +842,7 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             for result in results:
                 result["semantic_score"] = None
         warnings = [
-            "诊断展示各路召回及融合，未应用配置的学习排序器或 CrossEncoder。",
+            "诊断展示各路召回及融合，未应用轻量特征排序器。",
             "单次耗时包含向量查询和接口开销，仅供本次参考。",
         ]
         if data.mode != "bm25" and settings.embedding_model == MODEL_ID:
@@ -956,52 +968,6 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
         store.audited_update(pid, "memory", mid, {"status": "superseded"}, "memory_archived")
         return {"ok": True}
 
-    @app.post("/api/projects/{pid}/runs", status_code=202)
-    async def start_run(pid: str, data: RunCreate):
-        if not settings.model_configured:
-            raise ModelError("尚未配置主模型。资料管理、记忆编辑和示例课题仍可使用。")
-        if not data.allow_web and not store.list(pid, "document"):
-            raise HTTPException(422, "请先导入资料，或启用联网学术检索")
-        run = new_run(store, pid, data.model_dump())
-        engine.launch(pid, run["id"])
-        return run
-
-    @app.get("/api/projects/{pid}/runs/{rid}")
-    async def get_run(pid: str, rid: str):
-        return store.get(pid, "run", rid)
-
-    @app.post("/api/projects/{pid}/runs/{rid}/{action}")
-    async def control_run(pid: str, rid: str, action: str):
-        with store.lock:
-            run = store.get(pid, "run", rid)
-            if action not in ("pause", "resume", "cancel"):
-                raise HTTPException(404, "未知任务操作")
-            if action == "pause" and run["status"] in ("queued", "running"):
-                return store.event(
-                    pid, rid, run["stage"], "已请求暂停；当前操作完成后停在检查点。", status="paused"
-                )
-            if action == "cancel" and run["status"] not in ("completed", "cancelled"):
-                result = store.event(
-                    pid, rid, run["stage"], "任务已取消；保留已收集资料和证据。", status="cancelled"
-                )
-                task = engine.tasks.get(rid)
-                if task and not task.done():
-                    task.cancel()
-                return result
-            if action == "resume" and run["status"] in ("paused", "failed"):
-                if not settings.model_configured:
-                    raise ModelError("请先配置主模型再恢复任务。")
-                if rid in engine.tasks and not engine.tasks[rid].done():
-                    raise HTTPException(409, "当前操作尚未结束，请稍后恢复")
-                if run["model_calls"] >= run["max_model_calls"]:
-                    raise HTTPException(409, "该任务预算已耗尽，请创建更高预算的新任务")
-                result = store.event(
-                    pid, rid, run["stage"], "从保存的检查点恢复。", status="queued", error=None
-                )
-                engine.launch(pid, rid)
-                return result
-            raise HTTPException(409, "当前任务状态不支持此操作")
-
     @app.patch("/api/projects/{pid}/reports/{rid}")
     async def edit_report(pid: str, rid: str, data: ReportPatch):
         with store.lock:
@@ -1048,52 +1014,37 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
     async def chat(pid: str, data: ChatInput):
         from .multimodal import _read_page_rows
 
-        if deepseek_vision_enabled() and await asyncio.to_thread(_read_page_rows, store, pid):
-            from .visual_answer import answer_from_sources, assert_sources_unchanged, prepare_sources
+        history = store.conversation_history(pid, data.conversation_id)
+        if local_answer is not None or (
+            deepseek_vision_enabled() and await asyncio.to_thread(_read_page_rows, store, pid)
+        ):
+            from .visual_answer import (
+                answer_from_sources,
+                assert_sources_unchanged,
+                prepare_sources,
+            )
 
             retrieval = await unified_retrieve(pid, UnifiedSearchInput(query=data.message[:3000], limit=8))
             sources, images = await asyncio.to_thread(prepare_sources, store, pid, retrieval["results"])
-            vision_model = model
-            if settings.model_name != settings.visual_answer_model_name:
-                vision_settings = settings.model_copy(
-                    update={"model_name": settings.visual_answer_model_name}
-                )
-                vision_model = ModelClient(vision_settings, transport=getattr(model, "transport", None))
+            vision_model, vision_model_name = answer_backend(visual=True)
             documents = store.list(pid, "document")
-            history = store.list(pid, "message")[-8:]
-            result = await answer_from_sources(
-                vision_model,
-                data.message,
-                sources,
-                images,
-                documents,
-                history=[dict(role=m["role"], content=m["content"]) for m in history],
-            )
+            async with answer_device(vision_model):
+                result = await answer_from_sources(
+                    vision_model,
+                    data.message,
+                    sources,
+                    images,
+                    documents,
+                    history=history,
+                )
             await asyncio.to_thread(assert_sources_unchanged, store, pid, sources)
-            result["answer_trace"]["model"] = settings.visual_answer_model_name
+            result["answer_trace"]["model"] = vision_model_name
             result["answer_trace"]["retrieval"] = retrieval["trace"]
             if len(data.message) > 3000:
                 result["answer_trace"]["retrieval"]["warnings"].append("检索使用了问题的前 3000 个字符。")
-            store.put_many(
-                pid,
-                [
-                    ("message", dict(role="user", content=data.message, citations=[]), None),
-                    (
-                        "message",
-                        dict(
-                            role="assistant",
-                            content=result["answer"],
-                            citations=result["citations"],
-                            visual_references=result["visual_references"],
-                            verification=result["verification"],
-                            answer_trace=result["answer_trace"],
-                        ),
-                        None,
-                    ),
-                ],
-            )
+            store.save_chat(pid, data.conversation_id, data.message, result)
             return result
-        chunks = await engine.retrieve(pid, data.message, 8)
+        chunks = await text_retrieval.retrieve(pid, data.message, 8)
         documents = store.list(pid, "document")
         by_document = {document["id"]: document for document in documents}
         chunks = [
@@ -1105,15 +1056,13 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             for chunk in chunks
             if chunk["document_id"] in by_document
         ]
-        history = store.list(pid, "message")[-8:]
         result = await model.structured(
             "基于原文回答课题问题。引用必须逐字摘录并绑定chunk_id。"
             "没有证据时明确回答资料不足，不能编造事实。历史对话仅供理解上下文。",
             dict(
                 question=data.message,
                 sources=chunks,
-                memory=engine.memories(pid, data.message),
-                history=[dict(role=m["role"], content=m["content"]) for m in history],
+                history=history,
             ),
             AnswerOutput,
         )
@@ -1145,18 +1094,9 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
                 answer = "本次回答未通过模型的证据支持检查，已隐藏原回答。请核对引用或补充资料后重试。"
         if any(by_document[citation["document_id"]]["kind"] == "abstract" for citation in citations):
             answer = "资料范围提示：部分引用来自论文摘要，不能视为已核查全文。\n\n" + answer
-        store.put_many(
-            pid,
-            [
-                ("message", dict(role="user", content=data.message, citations=[]), None),
-                (
-                    "message",
-                    dict(role="assistant", content=answer, citations=citations, verification=verification),
-                    None,
-                ),
-            ],
-        )
-        return dict(answer=answer, citations=citations, verification=verification)
+        result = dict(answer=answer, citations=citations, verification=verification)
+        store.save_chat(pid, data.conversation_id, data.message, result)
+        return result
 
     @app.post("/api/projects/{pid}/experiments", status_code=201)
     async def experiment(pid: str, data: ExperimentCreate):
@@ -1168,29 +1108,11 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
     async def audit(pid: str):
         return dict(events=store.list(pid, "audit"))
 
-    @app.put("/api/projects/{pid}/schedule")
-    async def schedule(pid: str, data: ScheduleInput):
-        from .scheduler import next_time
-
-        if data.enabled and not settings.model_configured:
-            raise ModelError("启用定期调研前请配置主模型。")
-        previous = store.list(pid, "schedule")
-        result = store.put(
-            pid,
-            "schedule",
-            dict(
-                **data.model_dump(),
-                next_run_at=next_time(data.interval_hours),
-                last_run_id=previous[0].get("last_run_id") if previous else None,
-            ),
-            f"{pid}-schedule",
-        )
-        store.audit(pid, "schedule_updated", result["id"], previous[0] if previous else None, result)
-        return result
-
     @app.get("/api/projects/{pid}/export")
     async def backup(pid: str, include_pdf: bool = True):
         payload = await workspace(pid)
+        for conversation in payload["conversations"]:
+            conversation.pop("pending_snapshot_id", None)
         with store.connect() as conn:
             total_bytes = conn.execute(
                 "SELECT COALESCE(SUM(LENGTH(pdf)),0) FROM pdf_assets WHERE project_id=?", (pid,)
@@ -1213,6 +1135,8 @@ def create_app(settings: Settings | None = None, model: ModelClient | None = Non
             )
         payload.update(
             schema_version=1,
+            runs=store.list(pid, "run"),
+            schedules=store.list(pid, "schedule"),
             audit=store.list(pid, "audit"),
             claim_evidence_audits=store.list(pid, "claim_evidence_audit"),
             pdf_originals=originals,

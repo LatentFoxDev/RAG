@@ -48,29 +48,19 @@ def test_pdf_sections_inherit_across_pages_and_keep_original_offsets():
 
 def test_all_text_channels_score_and_return_the_original_chunk(tmp_path, monkeypatch):
     text = "基线在数据集甲上评估。\n\n关闭模块后准确率下降三个百分点。"
-    embedding_calls, rerank_calls = [], []
+    embedding_calls = []
 
     async def embeddings(self, texts):
         embedding_calls.extend(texts)
         return [[1.0, 0.0] for _ in texts]
 
-    def rerank(query, candidates, *_):
-        rerank_calls.append(query)
-        (hit,) = candidates
-        assert hit["text"] == text
-        assert hit["bm25_rank"] == hit["semantic_rank"] == 1
-        return [{**hit, "neural_score": 0.8, "neural_model": "fixture"}]
-
     monkeypatch.setattr("research_agent.semantic.AsyncEmbeddingClient.embed", embeddings)
-    monkeypatch.setattr("research_agent.neural_ranker.rerank_remote", rerank)
     app = create_app(
         Settings(
             _env_file=None,
             data_dir=tmp_path,
             embedding_base_url="http://localhost:1234/v1",
             embedding_model="fixture",
-            cross_encoder_url="http://127.0.0.1:18895",
-            cross_encoder_token="fixture-token",
         )
     )
     with TestClient(app) as client:
@@ -109,8 +99,10 @@ def test_all_text_channels_score_and_return_the_original_chunk(tmp_path, monkeyp
         assert_sources_unchanged(app.state.store, project, sources)
         again = client.post(f"/api/projects/{project}/retrieve", json={"query": "下降三个百分点"})
         assert again.status_code == 200, again.text
-        assert rerank_calls == ["下降三个百分点", "下降三个百分点"]
-        assert embedding_calls == [f"论文\n{text}", "准确率变化", *rerank_calls]
+        (hit,) = again.json()["results"]
+        assert hit["text"] == text
+        assert hit["bm25_rank"] == hit["semantic_rank"] == 1
+        assert embedding_calls == [f"论文\n{text}", "准确率变化", "下降三个百分点", "下降三个百分点"]
 
 
 def test_legacy_record_keeps_the_same_id_and_verbatim_text(tmp_path):

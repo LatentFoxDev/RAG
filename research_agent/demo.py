@@ -1,7 +1,7 @@
-"""Explicit fictional teaching data. Never presented as an actual research run."""
+"""Explicit fictional teaching data. Never presented as actual research."""
 
 from .db import now
-from .workflow import add_document
+from .documents import add_document
 
 
 def seed_demo(store):
@@ -110,7 +110,7 @@ def seed_demo(store):
         "message",
         dict(
             role="assistant",
-            content="欢迎查看示例课题。这里的资料均为教学示例；你可以查看证据、编辑记忆和导出报告。真实调研需要配置模型并导入资料。",
+            content="欢迎查看示例课题。这里的资料均为教学示例；你可以查看证据、编辑记忆和导出报告。使用自己的资料进行问答时，请导入资料并配置回答模型。",
             citations=[],
             created_at=now(),
         ),

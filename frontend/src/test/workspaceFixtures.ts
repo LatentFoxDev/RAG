@@ -27,7 +27,6 @@ export function makeWorkspace(p = project): Workspace {
     claims: [],
     memories: [],
     reports: [],
-    runs: [],
     experiments: [],
     messages: [],
     comparisons: [],

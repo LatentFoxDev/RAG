@@ -207,7 +207,7 @@ export function MultimodalView({
       <SectionTitle
         title="论文图文检索"
         eyebrow="MULTIMODAL RETRIEVAL"
-        description="按文字或图片查找论文原页，查看图表及其来源。"
+        description="查找论文原页，查看图表及其来源。"
       />
       <Button variant="secondary" onClick={onBack}>
         返回文字检索
@@ -321,7 +321,7 @@ export function MultimodalView({
               先为资料建立多向量索引；模型主要使用英文训练，中文效果尚未验证。结果需回到原页核对。
             </p>
           )}
-          {mode !== 'lexical' && mode !== 'colsmol' && (
+          {import.meta.env.VITE_IMAGE_QUERY === '1' && mode !== 'lexical' && mode !== 'colsmol' && (
             <label>
               可选：上传一张图片寻找相似页面
               <input

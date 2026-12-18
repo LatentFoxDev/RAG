@@ -98,7 +98,6 @@ describe('answer from the retrieved evidence batch', () => {
     const user = userEvent.setup();
     render(<Harness onOpen={open} />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    await user.click(await screen.findByRole('button', { name: '根据这些结果回答' }));
     const answer = await screen.findByRole('region', { name: '本次回答' });
     expect(within(answer).getByText(/在这些实验中/)).toBeVisible();
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -107,10 +106,15 @@ describe('answer from the retrieved evidence batch', () => {
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ snapshot_id: 'snapshot-1' }) }),
     );
     expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/chat'))).toBe(false);
-    await user.click(within(answer).getByText('实际用于回答的证据 · 1 条'));
-    expect(within(answer).getByText(result.text)).toBeVisible();
-    await user.click(within(within(answer).getByLabelText('回答依据')).getByRole('button'));
-    expect(open).toHaveBeenCalledWith('d1', result.text, '第 2 页', undefined);
+    await user.click(screen.getByText('查看 1 条证据'));
+    const evidence = screen.getByRole('article');
+    expect(within(evidence).getByText(result.text)).toBeVisible();
+    expect(within(evidence).getByText('已提供给模型')).toBeVisible();
+    expect(within(evidence).getByText('已引用')).toBeVisible();
+    expect(answer.compareDocumentPosition(evidence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(answer).getByText('模型判断有证据支持。结论与所引实验一致。')).not.toBeVisible();
+    await user.click(within(answer).getByText('模型核查'));
+    expect(within(answer).getByText('模型判断有证据支持。结论与所引实验一致。')).toBeVisible();
     expect(screen.queryByRole('button', { name: '根据这些结果回答' })).not.toBeInTheDocument();
     await user.click(within(answer).getByRole('button', { name: '核对引用 T1' }));
     expect(open).toHaveBeenLastCalledWith('d1', result.text, '第 2 页', undefined);
@@ -129,7 +133,8 @@ describe('answer from the retrieved evidence batch', () => {
     const user = userEvent.setup();
     const { rerender } = render(<Harness />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    const button = await screen.findByRole('button', { name: '根据这些结果回答' });
+    const button = screen.getByRole('button', { name: '检索资料' });
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
     await user.dblClick(button);
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(button).toBeDisabled();
@@ -165,19 +170,22 @@ describe('answer from the retrieved evidence batch', () => {
   });
 
   it('clears evidence after selecting an image and requires a new retrieval', async () => {
+    vi.stubEnv('VITE_IMAGE_QUERY', '1');
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => response(searchResult)),
+      vi.fn(async (url: RequestInfo | URL) =>
+        response(String(url).endsWith('/retrieve/unified') ? searchResult : answerResult),
+      ),
     );
     const user = userEvent.setup();
     render(<Harness />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    expect(await screen.findByRole('button', { name: '根据这些结果回答' })).toBeEnabled();
+    expect(await screen.findByRole('region', { name: '本次回答' })).toBeVisible();
     await user.upload(
       screen.getByLabelText('检索图片'),
       new File(['image'], 'figure.png', { type: 'image/png' }),
     );
-    expect(screen.queryByRole('button', { name: '根据这些结果回答' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '本次回答' })).not.toBeInTheDocument();
   });
 
   it('invalidates a stale server snapshot and never silently retrieves again', async () => {
@@ -190,7 +198,6 @@ describe('answer from the retrieved evidence batch', () => {
     const user = userEvent.setup();
     render(<Harness />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    await user.click(await screen.findByRole('button', { name: '根据这些结果回答' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('资料已变化');
     expect(screen.queryByText('检索结果 · 1 条')).not.toBeInTheDocument();
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -206,9 +213,8 @@ describe('answer from the retrieved evidence batch', () => {
     const user = userEvent.setup();
     render(<Harness />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    await user.click(await screen.findByRole('button', { name: '根据这些结果回答' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('模型暂不可用');
-    await user.click(screen.getByRole('button', { name: '根据这些结果回答' }));
+    await user.click(screen.getByRole('button', { name: '重试回答' }));
     await screen.findByRole('region', { name: '本次回答' });
     expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/retrieve/unified'))).toHaveLength(1);
     expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/answer-from-retrieval'))).toHaveLength(
@@ -226,9 +232,9 @@ describe('answer from the retrieved evidence batch', () => {
       const user = userEvent.setup();
       render(<Harness modelConfigured={modelConfigured} />);
       await user.click(screen.getByRole('button', { name: '检索资料' }));
-      expect(await screen.findByRole('button', { name: '根据这些结果回答' })).toBeDisabled();
+      expect(await screen.findByText('检索结果 · 1 条')).toBeVisible();
       expect(
-        screen.getByText(modelConfigured ? /这批结果无法复用，请重新检索/ : /主模型尚未配置，可以先查看/),
+        screen.getByText(modelConfigured ? /这批结果无法复用，请重新检索/ : /尚未配置回答模型/),
       ).toBeVisible();
     },
   );
@@ -259,7 +265,6 @@ describe('answer from the retrieved evidence batch', () => {
     const user = userEvent.setup();
     render(<Harness onSaved={onSaved} onFailure={onFailure} />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    await user.click(await screen.findByRole('button', { name: '根据这些结果回答' }));
     const answer = await screen.findByRole('region', { name: '本次回答' });
     expect(answer).toHaveTextContent('在这些实验中，中间位置表现较差。');
     expect(within(answer).getByRole('button', { name: '核对引用 T1' })).toBeVisible();
@@ -290,6 +295,7 @@ describe('answer from the retrieved evidence batch', () => {
   });
 
   it('allows image-only retrieval but requires a written question before answering', async () => {
+    vi.stubEnv('VITE_IMAGE_QUERY', '1');
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => response(searchResult)),
@@ -302,7 +308,7 @@ describe('answer from the retrieved evidence batch', () => {
       new File(['image'], 'figure.png', { type: 'image/png' }),
     );
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    expect(await screen.findByRole('button', { name: '根据这些结果回答' })).toBeDisabled();
+    expect(await screen.findByText('检索结果 · 1 条')).toBeVisible();
     expect(screen.getByText(/请补充文字问题后重新检索/)).toBeVisible();
   });
 
@@ -311,7 +317,7 @@ describe('answer from the retrieved evidence batch', () => {
     vi.stubGlobal('fetch', fetcher);
     const user = userEvent.setup();
     render(<Harness />);
-    await user.click(screen.getByRole('button', { name: /找到实验依据/ }));
+    await user.click(screen.getByRole('button', { name: '实验依据' }));
     expect(screen.getByLabelText('检索问题')).toHaveValue('论文的主要结论由哪些实验支持？');
     expect(screen.getByLabelText('检索问题')).toHaveFocus();
     expect(fetcher).not.toHaveBeenCalled();
@@ -319,7 +325,10 @@ describe('answer from the retrieved evidence batch', () => {
   });
 
   it('invalidates results when removing an image and allows selecting the same file again', async () => {
-    const fetcher = vi.fn(async () => response(searchResult));
+    vi.stubEnv('VITE_IMAGE_QUERY', '1');
+    const fetcher = vi.fn(async (url: RequestInfo | URL) =>
+      response(String(url).endsWith('/retrieve/unified') ? searchResult : answerResult),
+    );
     vi.stubGlobal('fetch', fetcher);
     const user = userEvent.setup();
     render(<Harness />);
@@ -327,19 +336,21 @@ describe('answer from the retrieved evidence batch', () => {
     const file = new File(['image'], 'figure.png', { type: 'image/png' });
     await user.upload(input, file);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    expect(await screen.findByRole('button', { name: '根据这些结果回答' })).toBeEnabled();
+    expect(await screen.findByRole('region', { name: '本次回答' })).toBeVisible();
     await user.click(screen.getByRole('button', { name: '移除检索图片' }));
     expect(input.files).toHaveLength(0);
     expect(screen.queryByText('figure.png')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '根据这些结果回答' })).not.toBeInTheDocument();
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('region', { name: '本次回答' })).not.toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(2);
     await user.upload(input, file);
     expect(input.files?.[0]).toBe(file);
     expect(screen.getByRole('button', { name: '移除检索图片' })).toBeEnabled();
   });
 
   it('keeps Enter during Chinese composition and Shift+Enter from submitting a search', async () => {
-    const fetcher = vi.fn(async () => response(searchResult));
+    const fetcher = vi.fn(async (url: RequestInfo | URL) =>
+      response(String(url).endsWith('/retrieve/unified') ? searchResult : answerResult),
+    );
     vi.stubGlobal('fetch', fetcher);
     render(<Harness />);
     const input = screen.getByLabelText('检索问题');
@@ -348,8 +359,8 @@ describe('answer from the retrieved evidence batch', () => {
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     expect(fetcher).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: 'Enter' });
-    await screen.findByRole('button', { name: '根据这些结果回答' });
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    await screen.findByRole('region', { name: '本次回答' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('reports a clipboard failure without losing the answer or submitting new model calls', async () => {
@@ -361,7 +372,6 @@ describe('answer from the retrieved evidence batch', () => {
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard denied'));
     render(<Harness />);
     await user.click(screen.getByRole('button', { name: '检索资料' }));
-    await user.click(await screen.findByRole('button', { name: '根据这些结果回答' }));
     const answer = await screen.findByRole('region', { name: '本次回答' });
     await user.click(within(answer).getByRole('button', { name: '复制回答' }));
     expect(await screen.findByText('复制失败，请选择正文复制')).toBeVisible();

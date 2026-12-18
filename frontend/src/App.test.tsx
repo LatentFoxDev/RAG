@@ -21,10 +21,8 @@ function emptyWorkspace(p = project): Workspace {
     claims: [],
     memories: [],
     reports: [],
-    runs: [],
     experiments: [],
     messages: [],
-    schedules: [],
   };
 }
 const settings = {
@@ -42,6 +40,64 @@ function respond(value: unknown, status = 200) {
 }
 
 describe('research workspace workflows', () => {
+  it('keeps the conversation and draft on cancel or failure, then deletes only the chosen row', async () => {
+    const workspace = emptyWorkspace();
+    workspace.conversations = ['当前问题', '之前的问题'].map((title, index) => ({
+      title,
+      id: 'c' + index,
+      project_id: project.id,
+      updated_at: project.updated_at,
+    }));
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/settings') return respond(settings);
+      if (path === '/api/projects') return respond([project]);
+      if (path === '/api/projects/p1/workspace') return respond(workspace);
+      if (init?.method === 'DELETE') {
+        requests.push(path);
+        return requests.length === 1 ? respond({ detail: '暂时无法删除' }, 409) : respond({ deleted: true });
+      }
+      return respond({}, 404);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const remove = await screen.findByRole('button', { name: '删除对话「之前的问题」' });
+    const input = screen.getByLabelText('检索问题');
+    await user.type(input, '保留草稿');
+    await user.click(remove);
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(requests).toEqual([]);
+    await user.click(remove);
+    await user.click(screen.getByRole('button', { name: '确认删除对话' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法删除');
+    expect(remove).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认删除对话' }));
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    expect(requests).toEqual(Array(2).fill('/api/projects/p1/conversations/c1'));
+    expect(screen.getByLabelText('检索问题')).toHaveValue('保留草稿');
+  });
+
+  it('clears the stored selection and returns to welcome after deleting the last project', async () => {
+    localStorage.setItem('research-agent-project', project.id);
+    localStorage.setItem('conversation:p1', 'old');
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/settings') return respond(settings);
+      if (path === '/api/projects') return respond([project]);
+      if (path === '/api/projects/p1/workspace') return respond(emptyWorkspace());
+      if (path === '/api/projects/p1' && init?.method === 'DELETE') return respond({ deleted: true });
+      return respond({}, 404);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '删除课题' }));
+    await user.click(screen.getByRole('button', { name: '确认删除课题' }));
+    expect(await screen.findByRole('button', { name: '创建第一个课题' })).toBeVisible();
+    expect(localStorage.getItem('research-agent-project')).toBeNull();
+    expect(localStorage.getItem('conversation:p1')).toBeNull();
+  });
+
   it('checks the configured model only on an explicit request and reports the result', async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
@@ -50,8 +106,6 @@ describe('research workspace workflows', () => {
           ...settings,
           model_configured: true,
           model_name: 'fixture',
-          cross_encoder_configured: true,
-          cross_encoder_remote: true,
           multimodal_reranker_configured: true,
           multimodal_reranker_remote: true,
         });
@@ -64,7 +118,7 @@ describe('research workspace workflows', () => {
     render(<App />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: '设置与备份' }));
-    expect(screen.getByText('文字 CrossEncoder 重排').nextElementSibling).toHaveTextContent('远程服务已配置');
+    expect(screen.queryByText('文字 CrossEncoder 重排')).not.toBeInTheDocument();
     expect(screen.getByText('多模态重排').nextElementSibling).toHaveTextContent('远程服务已配置');
     expect(fetcher.mock.calls.some(([path]) => String(path) === '/api/settings/model-check')).toBe(false);
     expect(screen.getByText(/最多调用两次，可能产生费用/)).toBeInTheDocument();
@@ -113,7 +167,7 @@ describe('research workspace workflows', () => {
     );
   });
 
-  it('keeps document and memory work available when the model is missing, and preserves failed input', async () => {
+  it('keeps document import available when the model is missing and preserves failed input', async () => {
     const workspace = emptyWorkspace();
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
@@ -127,23 +181,18 @@ describe('research workspace workflows', () => {
     vi.stubGlobal('fetch', fetcher);
     render(<App />);
     const user = userEvent.setup();
-    expect(await screen.findByText(/主模型尚未配置，资料导入/)).toBeInTheDocument();
+    expect(await screen.findByLabelText('检索问题')).toBeVisible();
+    expect(screen.queryByText(/主模型尚未配置。资料导入/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '资料库' }));
     await user.click(screen.getByRole('button', { name: '粘贴一段文本' }));
-    const modal = screen.getByRole('dialog', { name: '为研究补充一份资料' });
+    const modal = screen.getByRole('dialog', { name: '导入资料' });
     await user.type(within(modal).getByLabelText('资料标题'), '观察笔记');
     await user.type(within(modal).getByLabelText('原始文本'), '固定数据集后再开展对照实验。');
     await user.click(within(modal).getByRole('button', { name: '保存到资料库' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('资料内容超过允许大小');
     expect(within(modal).getByLabelText('原始文本')).toHaveValue('固定数据集后再开展对照实验。');
     await user.click(within(modal).getByRole('button', { name: '关闭弹窗' }));
-    await user.click(screen.getByText('高级工具', { selector: 'summary' }));
-    await user.click(screen.getByRole('button', { name: '研究记忆' }));
-    expect(screen.getByRole('button', { name: '新增记忆' })).toBeEnabled();
-    await user.click(screen.getByRole('button', { name: '调研任务' }));
-    await user.click(screen.getByRole('button', { name: '新建调研' }));
-    expect(screen.getByRole('button', { name: '查看模型设置' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '启动调研' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '导入资料' })).toBeEnabled();
   });
 
   it('supports local retrieval without a model and opens the stored source at its quote', async () => {
@@ -201,148 +250,12 @@ describe('research workspace workflows', () => {
     expect(within(modal).getByText('模型 A 正确率为 0.8。').tagName).toBe('MARK');
   });
 
-  it('opens the stored source directly from a report evidence index without duplicating its title', async () => {
-    const workspace = emptyWorkspace();
-    const quote = '比较方法时应使用同一份独立测试集。';
-    const earlier = `😀历史段落：${quote}\n`;
-    const current = `研究说明。${quote}这里没有实际测量结果。`;
-    const begin = Array.from(earlier).length + 1;
-    const end = begin + Array.from(current).length - 1;
-    workspace.documents = [
-      {
-        id: 'd-report',
-        project_id: 'p1',
-        title: '实验方法原文',
-        content: earlier + current,
-        url: '',
-        authors: [],
-        year: null,
-        kind: 'text',
-        created_at: project.created_at,
-        metadata: {},
-      },
-    ];
-    workspace.claims = [
-      {
-        id: 'claim-report',
-        project_id: 'p1',
-        run_id: 'run-report',
-        text: '对照方法使用相同的测试数据。',
-        status: 'supported',
-        reason: '原文说明了评测约束。',
-        evidence: [
-          {
-            document_id: 'd-report',
-            quote,
-            locator: `段落 2 · 字符 ${begin}–${end}`,
-            chunk_span: {
-              start: Array.from('研究说明。').length,
-              end: Array.from(`研究说明。${quote}`).length,
-              offset_basis: 'unicode_codepoints_0based_half_open',
-              match_count: 1,
-            },
-          },
-        ],
-        reviewed_by: 'human',
-        created_at: project.created_at,
-      },
-    ];
-    workspace.reports = [
-      {
-        id: 'report-1',
-        project_id: 'p1',
-        run_id: 'run-report',
-        title: '方法比较小结',
-        body: '# 方法比较小结\n\n控制评测数据后比较方法。[C1]',
-        version: 1,
-        created_at: project.created_at,
-        metadata: { claim_ids: ['claim-report'] },
-      },
-    ];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input);
-        return respond(
-          path === '/api/settings' ? settings : path === '/api/projects' ? [project] : workspace,
-        );
-      }),
-    );
-    render(<App />);
-    const user = userEvent.setup();
-    await screen.findByRole('region', { name: '检索问答' });
-    await user.click(screen.getByText('高级工具', { selector: 'summary' }));
-    await user.click(screen.getByRole('button', { name: '研究报告' }));
-    expect(screen.getAllByRole('heading', { name: '方法比较小结' })).toHaveLength(1);
-    const index = screen.getByRole('region', { name: '报告证据索引' });
-    expect(within(index).getByText('C1')).toBeInTheDocument();
-    expect(within(index).getByText('证据支持')).toBeInTheDocument();
-    await user.click(within(index).getByRole('button', { name: '查看原文 实验方法原文' }));
-    const dialog = screen.getByRole('dialog', { name: '实验方法原文' });
-    const highlighted = within(dialog).getByText(quote);
-    expect(highlighted.tagName).toBe('MARK');
-    expect(highlighted.previousSibling?.textContent).toBe(earlier + '研究说明。');
-  });
-
   it('shows a service failure without silently creating demo content', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
     render(<App />);
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无法连接本地服务'));
     expect(screen.getByRole('button', { name: '载入教学示例' })).toBeDisabled();
     expect(screen.queryByText(project.title)).not.toBeInTheDocument();
-  });
-
-  it('pauses, resumes and cancels a task through scoped API actions', async () => {
-    const workspace = emptyWorkspace();
-    workspace.runs = [
-      {
-        id: 'r1',
-        project_id: 'p1',
-        question: '比较两种检索方法',
-        mode: 'research',
-        status: 'running',
-        stage: 'retrieving',
-        model_calls: 1,
-        tokens_used: 100,
-        error: '',
-        created_at: project.created_at,
-        updated_at: project.updated_at,
-        plan: ['比较检索证据'],
-        events: [],
-        report_id: null,
-      },
-    ];
-    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      if (path === '/api/settings') return respond({ ...settings, model_configured: true });
-      if (path === '/api/projects') return respond([project]);
-      if (path.endsWith('/workspace')) return respond(workspace);
-      if (path.startsWith('/api/projects/p1/runs/r1') && init?.method === 'POST') {
-        workspace.runs[0].status = path.endsWith('/pause')
-          ? 'paused'
-          : path.endsWith('/resume')
-            ? 'running'
-            : 'cancelled';
-        return respond(workspace.runs[0]);
-      }
-      if (path === '/api/projects/p1/runs/r1') return respond(workspace.runs[0]);
-      return respond({ detail: 'Unexpected route' }, 404);
-    });
-    vi.stubGlobal('fetch', fetcher);
-    render(<App />);
-    const user = userEvent.setup();
-    await screen.findByRole('region', { name: '检索问答' });
-    await user.click(screen.getByText('高级工具', { selector: 'summary' }));
-    await user.click(screen.getByRole('button', { name: '调研任务' }));
-    await user.click(screen.getByRole('button', { name: '暂停' }));
-    await user.click(await screen.findByRole('button', { name: '继续' }));
-    await user.click(await screen.findByRole('button', { name: '取消任务' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: '取消任务' })).not.toBeInTheDocument());
-    for (const action of ['pause', 'resume', 'cancel'])
-      expect(fetcher).toHaveBeenCalledWith(
-        `/api/projects/p1/runs/r1/${action}`,
-        expect.objectContaining({ method: 'POST' }),
-      );
   });
 
   it('retries loading a previously selected workspace after a disconnected start', async () => {
@@ -366,7 +279,7 @@ describe('research workspace workflows', () => {
     expect(await screen.findByRole('region', { name: '检索问答' })).toBeInTheDocument();
   });
 
-  it('keeps only search and documents in primary navigation while retaining advanced tools', async () => {
+  it('keeps search, documents, project editing and settings in the RAG workspace', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -385,14 +298,14 @@ describe('research workspace workflows', () => {
         .getAllByRole('button')
         .map((button) => button.textContent),
     ).toEqual(['检索问答', '资料库']);
-    expect(screen.getByRole('button', { name: '调研任务' })).not.toBeVisible();
-    await user.click(screen.getByText('高级工具', { selector: 'summary' }));
-    expect(screen.getByRole('button', { name: '调研任务' })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: '课题概览' }));
-    expect(await screen.findByRole('heading', { name: project.title })).toBeInTheDocument();
+    expect(screen.queryByText('高级工具')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '设置与备份' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '编辑课题' }));
+    const dialog = screen.getByRole('dialog', { name: '编辑课题' });
+    expect(within(dialog).getByLabelText('课题名称', { exact: true })).toHaveValue(project.title);
+    await user.click(within(dialog).getByRole('button', { name: '关闭弹窗' }));
     await user.click(within(main).getByRole('button', { name: '资料库' }));
     expect(screen.getByRole('heading', { name: '资料库' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '调研任务' })).not.toBeVisible();
   });
 
   it('renders model markdown without executable HTML, remote images, or dangerous links', () => {

@@ -171,11 +171,11 @@ class QwenVLReranker:
             if self.device.startswith("cuda"):
                 if not torch.cuda.is_available():
                     raise MultimodalRerankerError("未检测到可用的 CUDA 显卡，无法加载多模态重排模型。")
-                if self.quantization == "nf4":
-                    # Release unused temporary allocations left by the preceding visual search.
-                    with torch.cuda.device(torch.device(self.device)):
-                        torch.cuda.empty_cache()
-                free, _ = torch.cuda.mem_get_info(torch.device(self.device))
+                cuda_device = torch.device(self.device)
+                # Release unused allocations left by the preceding visual search before measuring free memory.
+                with torch.cuda.device(cuda_device):
+                    torch.cuda.empty_cache()
+                free, _ = torch.cuda.mem_get_info(cuda_device)
                 # Keep bounded headroom; actual image inference can still exceed it.
                 headroom = max(512_000_000, min(1_500_000_000, self.weight_bytes // 10))
                 # NF4 reduces linear weights, while embeddings and vision layers need extra space.
@@ -187,7 +187,7 @@ class QwenVLReranker:
                         "显卡空闲显存不足以加载多模态重排模型，请使用更大显存的设备。"
                     )
                 # Qwen is trained in BF16; prefer its wider numeric range when the selected GPU supports it.
-                with torch.cuda.device(torch.device(self.device)):
+                with torch.cuda.device(cuda_device):
                     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
             model_kwargs = {"torch_dtype": dtype, "use_safetensors": True}
             extra_kwargs = {}
@@ -206,6 +206,7 @@ class QwenVLReranker:
                     ),
                     device_map={"": device_index},
                 )
+            if self.quantization == "nf4" or (self.path / ".research-agent-quantized.json").is_file():
                 # Bound page-image tokens on smaller GPUs. This may lose small chart text.
                 extra_kwargs["processor_kwargs"] = {"min_pixels": 28 * 28, "max_pixels": 600 * 600}
             model = CrossEncoder(

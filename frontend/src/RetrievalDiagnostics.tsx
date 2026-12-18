@@ -61,9 +61,7 @@ export function RetrievalDiagnosticControls({
         检索诊断
       </label>
       {!enabled ? (
-        <p className="small muted">
-          沿用课题当前检索配置；开启诊断可比较关键词、向量与融合排名，并限制资料范围。
-        </p>
+        <p className="small muted">使用课题默认检索配置。</p>
       ) : (
         <>
           <div className="diagnostic-options-grid">
@@ -120,12 +118,11 @@ export function RetrievalDiagnosticControls({
               />
             </Field>
           </div>
-          <p className="small muted">年份包含起止边界；限制年份时，没有年份的资料可能被排除。</p>
+          <p className="small muted">指定年份后，缺少年份的资料可能被排除。</p>
           <details className="diagnostic-document-filter">
             <summary>
               文献范围：{value.documentIds.length ? `已选 ${value.documentIds.length} 篇` : '全部课题资料'}
             </summary>
-            <p className="small muted">不勾选时使用全部资料；勾选后只检索选中的文献。</p>
             <div>
               {documents.map((doc) => (
                 <label key={doc.id}>
@@ -157,11 +154,7 @@ export function RetrievalDiagnosticControls({
               {!documents.length && <p className="small muted">还没有课题资料，请先导入原文。</p>}
             </div>
           </details>
-          {!embeddingConfigured && (
-            <p className="diagnostic-warning">
-              Embedding 尚未配置，BM25 可直接使用；向量与 RRF 请求会明确报错，不会自动改用其他方法。
-            </p>
-          )}
+          {!embeddingConfigured && <p className="diagnostic-warning">未配置向量模型，仅 BM25 可用。</p>}
           {error && (
             <p className="diagnostic-error" role="alert">
               {error}

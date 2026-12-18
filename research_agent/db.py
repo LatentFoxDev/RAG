@@ -147,6 +147,53 @@ class Store:
                 )
             return item
 
+    def delete_project(self, project_id: str) -> None:
+        with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # PDF 和视觉索引没有外键。文本向量、词面索引随 records 级联删除。
+            for table in (
+                "visual_page_multivectors",
+                "visual_page_vectors",
+                "pdf_pages",
+                "pdf_assets",
+                "records",
+            ):
+                conn.execute(f"DELETE FROM {table} WHERE project_id=?", (project_id,))
+            if not conn.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount:
+                raise NotFoundError("课题不存在")
+
+    def delete_conversation(self, project_id: str, conversation_id: str) -> None:
+        with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conversation_id == "legacy":
+                # 旧消息没有对话 ID。只清理它们引用的快照，保留独立检索。
+                conn.execute(
+                    """DELETE FROM records WHERE project_id=? AND kind='retrieval_snapshot'
+                       AND json_extract(payload, '$.conversation_id') IS NULL
+                       AND id IN (SELECT json_extract(payload, '$.snapshot_id') FROM records
+                                  WHERE project_id=? AND kind='message'
+                                  AND json_extract(payload, '$.conversation_id') IS NULL)""",
+                    (project_id, project_id),
+                )
+                deleted = conn.execute(
+                    """DELETE FROM records WHERE project_id=? AND kind='message'
+                       AND json_extract(payload, '$.conversation_id') IS NULL""",
+                    (project_id,),
+                )
+            else:
+                deleted = conn.execute(
+                    "DELETE FROM records WHERE project_id=? AND kind='conversation' AND id=?",
+                    (project_id, conversation_id),
+                )
+                if deleted.rowcount:
+                    conn.execute(
+                        """DELETE FROM records WHERE project_id=? AND kind IN ('message','retrieval_snapshot')
+                           AND json_extract(payload, '$.conversation_id')=?""",
+                        (project_id, conversation_id),
+                    )
+            if not deleted.rowcount:
+                raise NotFoundError("对话不存在或不属于当前课题")
+
     def list(self, project_id: str, kind: str) -> list[dict]:
         self.project(project_id)
         with self.connect() as conn:
@@ -155,6 +202,43 @@ class Store:
                 (project_id, kind),
             ).fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def conversation_history(self, project_id: str, conversation_id: str | None) -> list[dict]:
+        with self.connect() as conn:
+            if conversation_id:
+                self.get_in_transaction(conn, project_id, "conversation", conversation_id)
+            rows = conn.execute(
+                """SELECT json_extract(payload, '$.role'), json_extract(payload, '$.content')
+                   FROM records WHERE project_id=? AND kind='message'
+                   AND json_extract(payload, '$.conversation_id') IS ?
+                   ORDER BY created_at DESC, rowid DESC LIMIT 8""",
+                (project_id, conversation_id),
+            ).fetchall()
+        return [dict(role=role, content=content) for role, content in reversed(rows)]
+
+    @staticmethod
+    def touch_conversation(conn, project_id, conversation_id, question, snapshot_id=None):
+        conversation = Store.get_in_transaction(conn, project_id, "conversation", conversation_id)
+        if not conversation["title"]:
+            conversation["title"] = " ".join(question.split())[:60] or "图片检索"
+        conversation.update(updated_at=now(), pending_snapshot_id=snapshot_id)
+        return Store.put_many_in_transaction(
+            conn, project_id, [("conversation", conversation, conversation_id)]
+        )[0]
+
+    def save_chat(self, project_id, conversation_id, question, result):
+        with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conversation_id:
+                self.touch_conversation(conn, project_id, conversation_id, question)
+            user = dict(role="user", content=question, citations=[], conversation_id=conversation_id)
+            assistant = dict(role="assistant", content=result["answer"], conversation_id=conversation_id)
+            for field in ("citations", "visual_references", "verification", "answer_trace"):
+                if field in result:
+                    assistant[field] = result[field]
+            self.put_many_in_transaction(
+                conn, project_id, [("message", user, None), ("message", assistant, None)]
+            )
 
     def document_chunks(self, project_id: str, document_id: str) -> list[dict]:
         with self.connect() as conn:
@@ -251,22 +335,3 @@ class Store:
                     ("audit", dict(action=action, entity_id=record_id, before=before, after=after), None),
                 ],
             )[0]
-
-    def event(self, project_id: str, run_id: str, stage: str, message: str, **fields) -> dict:
-        with self.lock:
-            run = self.get(project_id, "run", run_id)
-            events = run.get("events", [])
-            events.append(dict(time=now(), stage=stage, message=message))
-            return self.update(project_id, "run", run_id, dict(events=events[-300:], stage=stage, **fields))
-
-    def recover(self):
-        for project in self.projects():
-            for run in self.list(project["id"], "run"):
-                if run["status"] in ("queued", "running"):
-                    self.event(
-                        project["id"],
-                        run["id"],
-                        run["stage"],
-                        "服务已重启，任务保留检查点，等待手动恢复。",
-                        status="paused",
-                    )

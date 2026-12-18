@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     model_base_url: str = "https://api.deepseek.com/v1"
     model_name: str = ""
     visual_answer_model_name: str = "deepseek-flash"
+    local_answer_base_url: str = ""
+    local_answer_share_gpu: bool = False
+    local_answer_model_name: str = Field(default="", max_length=160)
+    local_answer_profile: Literal["standard", "compact", "focused", "concise", "qwen2b"] = "standard"
+    local_answer_image_position: Literal["last", "first"] = "last"
     model_api_key: SecretStr = SecretStr("")
     model_allow_no_key: bool = False
     model_json_mode: bool = True
@@ -28,11 +33,6 @@ class Settings(BaseSettings):
     embedding_base_url: str = ""
     embedding_model: str = ""
     embedding_api_key: SecretStr = SecretStr("")
-    cross_encoder_path: str = ""
-    cross_encoder_device: str = "cpu"
-    cross_encoder_url: str = ""
-    cross_encoder_token: SecretStr = SecretStr("")
-    cross_encoder_allow_fallback: bool = False
     visual_model_dir: str = ""
     visual_device: Literal["auto", "cpu", "cuda"] = "auto"
     image_visual_device: Literal["inherit", "auto", "cpu", "cuda"] = "inherit"
@@ -45,13 +45,33 @@ class Settings(BaseSettings):
     multimodal_reranker_quantization: Literal["none", "nf4"] = "none"
     multimodal_reranker_candidates: int = Field(default=20, ge=1, le=100)
     multimodal_reranker_batch_size: int = Field(default=1, ge=1, le=4)
-    max_auto_pdfs: int = Field(default=2, ge=0, le=8)
-    max_concurrent_runs: int = Field(default=2, ge=1, le=8)
     frontend_dir: Path = ROOT / "frontend" / "dist"
 
     @property
     def model_configured(self) -> bool:
         return bool(self.model_name and (self.model_api_key.get_secret_value() or self.model_allow_no_key))
+
+    @field_validator("local_answer_base_url")
+    @classmethod
+    def local_answer_url(cls, value):
+        if not value:
+            return value
+        value = cls.endpoint_without_credentials(value)
+        parsed = urlparse(value)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in ("127.0.0.1", "::1")
+            or parsed.path != "/v1"
+            or not parsed.port
+        ):
+            raise ValueError("本地回答地址须为 http://127.0.0.1:端口/v1 或 IPv6 回环地址。")
+        return value
+
+    @model_validator(mode="after")
+    def local_answer_settings(self):
+        if bool(self.local_answer_base_url) != bool(self.local_answer_model_name.strip()):
+            raise ValueError("本地回答模型名称和回环地址须同时配置。")
+        return self
 
     @field_validator("model_base_url", "embedding_base_url")
     @classmethod
@@ -72,7 +92,6 @@ class Settings(BaseSettings):
 
     @field_validator(
         "ranker_path",
-        "cross_encoder_path",
         "visual_model_dir",
         "colsmol_adapter_dir",
         "colsmol_base_dir",
@@ -94,7 +113,7 @@ class Settings(BaseSettings):
             raise ValueError("多模态重排设备只支持 cpu、cuda 或 cuda:N")
         return value
 
-    @field_validator("multimodal_reranker_url", "cross_encoder_url")
+    @field_validator("multimodal_reranker_url")
     @classmethod
     def reranker_url_valid(cls, value):
         if not value:

@@ -67,7 +67,6 @@ def settings(tmp_path):
         embedding_base_url="",
         embedding_model="",
         ranker_path="",
-        cross_encoder_path="",
     )
 
 
@@ -263,7 +262,8 @@ def test_unregistered_generated_links_are_removed_from_cells_and_differences(set
 
 @pytest.mark.parametrize("changed", ["document", "chunk"])
 def test_source_changes_during_generation_reject_stale_comparison(settings, changed):
-    app = create_app(settings, ComparisonModel())
+    model = ComparisonModel()
+    app = create_app(settings, model)
 
     def transform(output, payload):
         doc = payload["documents"][0]
@@ -274,7 +274,7 @@ def test_source_changes_during_generation_reject_stale_comparison(settings, chan
             app.state.store.update(pid, "chunk", chunk["id"], {"text": chunk["text"] + "追加内容"})
         return output
 
-    app.state.engine.model.transform = transform
+    model.transform = transform
     with TestClient(app) as client:
         pid, documents = seed(client)
         response = client.post(f"/api/projects/{pid}/compare", json=request(documents))

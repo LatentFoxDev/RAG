@@ -44,8 +44,6 @@ it('shows visual evidence separately and loads the exact referenced page version
       perform={async () => true}
       refresh={async () => {}}
       navigate={() => {}}
-      requestNavigation={() => {}}
-      registerUnsavedChanges={() => () => {}}
       openDocument={() => {}}
     />,
   );

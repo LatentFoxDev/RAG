@@ -54,7 +54,6 @@ def test_report_keeps_actual_ui_window_and_matched_rerank_candidates(tmp_path):
                 "trace": {
                     "multimodal_rerank": {"status": "completed"},
                     "text_rerank": {"status": "completed"},
-                    "multi_round": {"stop_reason": "covered"},
                     "visual_used": True,
                 },
             },

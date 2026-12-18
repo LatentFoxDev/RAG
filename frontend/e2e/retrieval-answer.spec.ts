@@ -1,9 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { openAdvancedTool } from './helpers/navigation';
 
 // Browser contract fixtures, not model-quality measurements. Backend snapshot ownership,
 // freshness and idempotence are exercised separately by the API integration tests.
-async function installFixture(page: Page) {
+async function installFixture(page: Page, localAnswer = false) {
   const created = '2026-11-09T12:00:00Z';
   const project = {
     id: 'snapshot-ui-project',
@@ -33,11 +32,9 @@ async function installFixture(page: Page) {
     claims: [],
     memories: [],
     reports: [],
-    runs: [],
     experiments: [],
     comparisons: [],
     messages: [],
-    schedules: [],
   };
   const calls: { path: string; body: unknown }[] = [];
   let releaseAnswer: () => void = () => undefined;
@@ -49,8 +46,10 @@ async function installFixture(page: Page) {
     if (path === '/api/settings')
       return route.fulfill({
         json: {
-          model_configured: true,
-          model_name: 'browser-fixture',
+          model_configured: !localAnswer,
+          answer_model_configured: true,
+          local_answer_model_name: localAnswer ? 'qwen3.5-local-fixture' : '',
+          model_name: localAnswer ? '' : 'browser-fixture',
           model_base_url: 'https://example.invalid/v1',
           search_provider: 'fixture',
           search_configured: true,
@@ -120,6 +119,22 @@ async function installFixture(page: Page) {
   return { calls, project, quote, releaseAnswer };
 }
 
+test('local answer is available with the main model unconfigured', async ({ page }) => {
+  const fixture = await installFixture(page, true);
+  await page.goto('/');
+  await expect(page.getByText('循证问答使用已配置的本地模型。')).toHaveCount(0);
+  await page.getByLabel('检索问题', { exact: true }).fill('证据位于开头时表现如何？');
+  await page.getByRole('button', { name: '检索资料', exact: true }).click();
+  const generate = page.getByRole('button', { name: '根据这些结果回答', exact: true });
+  await expect(generate).toHaveCount(0);
+  fixture.releaseAnswer();
+  await expect(page.getByText('在这条测试材料中，相关信息位于开头时表现较好。')).toBeVisible();
+  expect(fixture.calls.map((call) => call.path.split('/').at(-1))).toEqual([
+    'unified',
+    'answer-from-retrieval',
+  ]);
+});
+
 test('mocked snapshot contract: one retrieval, reused answer, original citation and invalidation', async ({
   page,
 }) => {
@@ -134,10 +149,9 @@ test('mocked snapshot contract: one retrieval, reused answer, original citation 
   await expect(page.getByText('检索结果 · 1 条')).toBeVisible();
   await expect(page.getByRole('button', { name: '查看文字原文', exact: true })).not.toBeVisible();
   const generate = page.getByRole('button', { name: '根据这些结果回答', exact: true });
-  await expect(generate).toBeEnabled();
-  await generate.click();
+  await expect(generate).toHaveCount(0);
   try {
-    await expect(generate).toBeDisabled();
+    await expect(page.getByLabel('检索问题', { exact: true })).toBeDisabled();
     await expect.poll(() => fixture.calls.length).toBe(2);
     expect(fixture.calls).toEqual([
       {
@@ -154,9 +168,11 @@ test('mocked snapshot contract: one retrieval, reused answer, original citation 
   }
   const answer = page.getByRole('region', { name: '本次回答', exact: true });
   await expect(answer).toContainText('在这条测试材料中，相关信息位于开头时表现较好。');
-  await answer.getByText(/实际用于回答的证据/).click();
-  await expect(answer).toContainText(fixture.quote);
-  await answer.getByLabel('回答依据').getByRole('button').first().click();
+  await page.getByText(/^查看 1 条证据/).click();
+  await expect(page.getByRole('article').getByText(fixture.quote)).toBeVisible();
+  await expect(page.getByRole('article').getByText('已提供给模型')).toBeVisible();
+  await expect(page.getByRole('article').getByText('已引用')).toBeVisible();
+  await answer.getByRole('button', { name: '核对引用 T1' }).click();
   await expect(page.locator('dialog mark')).toHaveText(fixture.quote);
   await page.getByRole('button', { name: '关闭弹窗' }).click();
   expect(fixture.calls.filter((call) => call.path.endsWith('/retrieve/unified'))).toHaveLength(1);
@@ -167,16 +183,14 @@ test('mocked snapshot contract: one retrieval, reused answer, original citation 
   expect(fixture.calls).toHaveLength(2);
 });
 
-test('mocked navigation contract: advanced Agent tools remain available and collapse by default', async ({
-  page,
-}) => {
+test('mocked navigation contract: the sidebar exposes the RAG workflow', async ({ page }) => {
   await installFixture(page);
   await page.goto('/');
-  const tools = page.getByRole('navigation', { name: '高级工具', exact: true });
-  await expect(tools).not.toBeVisible();
-  await openAdvancedTool(page, '调研任务');
-  await expect(page.getByRole('heading', { name: '调研任务', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '新建调研', exact: true })).toBeVisible();
+  const sidebar = page.getByRole('complementary', { name: '工作台导航' });
+  for (const label of ['高级工具', '课题概览', '论文对比', '证据审阅', '研究记忆', '研究报告', '实验记录']) {
+    await expect(sidebar.getByText(label, { exact: true })).toHaveCount(0);
+  }
+  await expect(sidebar.getByRole('button', { name: '设置与备份' })).toBeVisible();
   await page
     .getByRole('navigation', { name: '主要功能', exact: true })
     .getByRole('button', {
@@ -200,7 +214,6 @@ test('mocked stale snapshot: keep the question, discard stale evidence and requi
   await page.goto('/');
   await page.getByLabel('检索问题', { exact: true }).fill('请核对证据位置');
   await page.getByRole('button', { name: '检索资料', exact: true }).click();
-  await page.getByRole('button', { name: '根据这些结果回答', exact: true }).click();
   await expect(
     page.getByRole('alert').filter({ hasText: '资料已变更，请重新检索后回答。' }).first(),
   ).toBeVisible();
@@ -242,10 +255,9 @@ test('mocked mobile workflow keeps the answer readable and evidence one disclosu
   await page.getByRole('button', { name: '关闭弹窗', exact: true }).click();
   await disclosure.click();
   fixture.releaseAnswer();
-  await page.getByRole('button', { name: '根据这些结果回答', exact: true }).click();
   const answer = page.getByRole('region', { name: '本次回答', exact: true });
   await expect(answer).toContainText('在这条测试材料中，相关信息位于开头时表现较好。');
-  await answer.getByLabel('回答依据').getByRole('button').first().click();
+  await answer.getByRole('button', { name: '核对引用 T1' }).click();
   await expect(page.locator('dialog mark')).toHaveText(fixture.quote);
   await page.getByRole('button', { name: '关闭弹窗', exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -278,11 +290,17 @@ test('mocked keyboard workflow sends with Enter but preserves newlines and IME c
   await expect(question).toHaveValue('中文输入法确认词语');
   await question.press('Enter');
   await expect(page.getByText('检索结果 · 1 条')).toBeVisible();
+  await expect.poll(() => fixture.calls.length).toBe(2);
+  fixture.releaseAnswer();
   expect(fixture.calls).toEqual([
     {
       path: `/api/projects/${fixture.project.id}/retrieve/unified`,
       body: { query: '中文输入法确认词语', limit: 8 },
     },
+    {
+      path: `/api/projects/${fixture.project.id}/answer-from-retrieval`,
+      body: { snapshot_id: 'snapshot-ui-only-001' },
+    },
   ]);
-  await expect(page.getByRole('button', { name: '根据这些结果回答', exact: true })).toBeEnabled();
+  await expect(page.getByRole('region', { name: '本次回答' })).toBeVisible();
 });

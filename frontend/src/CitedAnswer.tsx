@@ -3,9 +3,9 @@ import { ArrowUpRight } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { safeUrl } from './api';
-import type { RetrievalAnswer } from './types';
+import type { Evidence, VisualReference } from './types';
 
-type Citation = RetrievalAnswer['citations'][number];
+type CitationTarget = { kind: 'text'; source: Evidence } | { kind: 'page'; source: VisualReference };
 
 const excludedNodes = new Set([
   'code',
@@ -61,22 +61,40 @@ function markCitations(sourceIds: ReadonlySet<string>) {
 export function CitedAnswer({
   answer,
   citations,
+  visualReferences = [],
   onCitation,
+  onVisualCitation,
 }: {
   answer: string;
-  citations: RetrievalAnswer['citations'];
-  onCitation: (citation: Citation) => void;
+  citations: Evidence[];
+  visualReferences?: VisualReference[];
+  onCitation: (citation: Evidence) => void;
+  onVisualCitation?: (reference: VisualReference) => void;
 }) {
-  const byId = new Map<string, Citation>();
+  const byId = new Map<string, CitationTarget>();
   const ambiguous = new Set<string>();
-  for (const citation of citations) {
-    const id = citation.source_id;
+  const targets: CitationTarget[] = citations.map((source) => ({ kind: 'text', source }));
+  if (onVisualCitation) {
+    targets.push(...visualReferences.map((source): CitationTarget => ({ kind: 'page', source })));
+  }
+  for (const target of targets) {
+    const id = target.source.source_id;
     if (!id || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) || ambiguous.has(id)) continue;
     const previous = byId.get(id);
-    if (previous && previous.document_id !== citation.document_id) {
+    if (
+      previous &&
+      (previous.kind !== target.kind ||
+        previous.source.document_id !== target.source.document_id ||
+        previous.source.locator !== target.source.locator ||
+        (previous.kind === 'page' &&
+          target.kind === 'page' &&
+          (previous.source.page_number !== target.source.page_number ||
+            previous.source.pdf_sha256 !== target.source.pdf_sha256 ||
+            previous.source.image_sha256 !== target.source.image_sha256)))
+    ) {
       byId.delete(id);
       ambiguous.add(id);
-    } else if (!previous) byId.set(id, citation);
+    } else if (!previous) byId.set(id, target);
   }
 
   return (
@@ -94,10 +112,17 @@ export function CitedAnswer({
                   type="button"
                   className="inline-citation"
                   aria-label={`核对引用 ${sourceId}`}
-                  title={`查看原文 · ${citation.locator}`}
-                  onClick={() => onCitation(citation)}
+                  title={
+                    citation.kind === 'page'
+                      ? `查看 ${citation.source.title} · 第 ${citation.source.page_number} 页`
+                      : `查看原文 · ${citation.source.locator}`
+                  }
+                  onClick={() => {
+                    if (citation.kind === 'page') onVisualCitation?.(citation.source);
+                    else onCitation(citation.source);
+                  }}
                 >
-                  {sourceId}
+                  [{sourceId}]{citation.kind === 'page' ? ` · 第 ${citation.source.page_number} 页` : ''}
                 </button>
               );
             }

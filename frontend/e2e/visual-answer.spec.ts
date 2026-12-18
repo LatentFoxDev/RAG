@@ -17,7 +17,6 @@ test('visual answer displays an inspectable version-checked page reference', asy
     claims: [],
     memories: [],
     reports: [],
-    runs: [],
     experiments: [],
     comparisons: [],
     messages,

@@ -176,7 +176,8 @@ def unified(client, output, sample, prepared, workers=1):
         write_new(dest, result)
         trace = result.get("body", {}).get("trace", {})
         print(
-            f"unified {i}/{len(sample['queries'])} {query['query_id']} HTTP {result['status_code']} {result['seconds']:.1f}s BGE={trace.get('text_rerank', {}).get('status')} Qwen={trace.get('multimodal_rerank', {}).get('status')}",
+            f"unified {i}/{len(sample['queries'])} {query['query_id']} HTTP {result['status_code']} "
+            f"{result['seconds']:.1f}s Qwen={trace.get('multimodal_rerank', {}).get('status')}",
             flush=True,
         )
 
@@ -271,8 +272,8 @@ def main():
     output = args.output.resolve()
     sample = json.loads((output / "sample.json").read_text(encoding="utf-8"))
     settings = settings_for(output)
-    if not (settings.model_configured and settings.cross_encoder_url and settings.multimodal_reranker_url):
-        raise RuntimeError("Actual model and both rerankers must be configured")
+    if not (settings.model_configured and settings.multimodal_reranker_url):
+        raise RuntimeError("Actual model and the multimodal reranker must be configured")
     model = CapturingModel(settings)
     app = create_app(settings, model)
     with TestClient(app) as client:

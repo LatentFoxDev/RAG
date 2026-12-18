@@ -10,6 +10,36 @@ const citations: RetrievalAnswer['citations'] = [
 ];
 
 describe('CitedAnswer', () => {
+  it('opens the verified PDF page directly from its inline source ID', async () => {
+    const visual = {
+      source_id: 'P3',
+      document_id: 'paper-b',
+      page_number: 7,
+      title: '论文',
+      locator: '第 7 页',
+      pdf_sha256: 'a'.repeat(64),
+      image_sha256: 'b'.repeat(64),
+    };
+    const onVisualCitation = vi.fn();
+    const onCitation = vi.fn();
+    render(
+      <CitedAnswer
+        answer="表格结果。[P3] 未知页。[P4]"
+        citations={citations}
+        visualReferences={[visual]}
+        onCitation={onCitation}
+        onVisualCitation={onVisualCitation}
+      />,
+    );
+    const reference = screen.getByRole('button', { name: '核对引用 P3' });
+    expect(reference).toHaveTextContent('[P3] · 第 7 页');
+    await userEvent.click(reference);
+    expect(onVisualCitation).toHaveBeenCalledExactlyOnceWith(visual);
+    expect(onCitation).not.toHaveBeenCalled();
+    expect(reference.parentElement).toHaveTextContent('未知页。[P4]');
+    expect(screen.queryByRole('button', { name: '核对引用 P4' })).not.toBeInTheDocument();
+  });
+
   it('opens the exact stored citation and leaves unknown source IDs as text', async () => {
     const open = vi.fn();
     render(

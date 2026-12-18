@@ -107,19 +107,9 @@ results = rank_chunks(
 
 显存、耗时和效果取决于 backbone、文本长度、batch size、精度及数据量，不能承诺统一的最低显存或效果。GPU 固定 seed 也不保证跨设备逐位一致。**该可选入口未在默认 CPU 交付检查中进行真实 GPU 训练**；用户需用自己的硬件和模型验证。
 
-## 6. 将训练后的 CrossEncoder 接回工作台
+## 6. 离线验证训练后的 CrossEncoder
 
-`model/` 是 CrossEncoder checkpoint，**不能填入 JSON 的 RESEARCH_RANKER_PATH**。设置专用配置并重启服务：
-
-```powershell
-$env:RESEARCH_CROSS_ENCODER_PATH = "data/training/cross-001/model"
-$env:RESEARCH_CROSS_ENCODER_DEVICE = "cpu"
-.\.venv\Scripts\python.exe -m research_agent.cli
-```
-
-也可将这两个字段写入项目 `.env`。使用 GPU 时明确将设备改为 `cuda`（底层适配也支持 `cuda:0`）；所需依赖与驱动同上一节。可同时使用 Embedding API 召回与本地 CrossEncoder 重排，后者只处理已召回候选；没有向量服务且 BM25 未召回的同义表述，不能靠重排凭空补回。
-
-适配接口：
+`model/` 是用于历史文字排序实验的 CrossEncoder 检查点。下方接口可在独立实验里对固定的已召回候选打分。工作台的文字混合检索使用 BM25 和向量召回的融合排序。
 
 ```python
 from research_agent.neural_ranker import rerank_local
@@ -127,7 +117,7 @@ from research_agent.neural_ranker import rerank_local
 results = rerank_local(question, retrieved_chunks, "data/training/cross-001/model", limit=8, device="cpu")
 ```
 
-服务端通过 `asyncio.to_thread` 调用，以免阻塞异步请求。加载是惰性的：没有候选不加载模型。只读本地 `config.json` 与 safetensors checkpoint，强制 `local_files_only=True`、`trust_remote_code=False`，不会使用模型名触发下载或读取 pickle 权重。同一路径/设备/文件时间戳复用缓存，最多缓存两个模型；同一模型的并发推理会串行化。更改模型后重启服务是最直接的更新方式。
+该接口有候选需要打分时才加载模型。只读本地 `config.json` 与 safetensors 权重，并强制 `local_files_only=True`、`trust_remote_code=False`。同一路径、设备和文件时间戳复用缓存，最多缓存两个模型。同一模型的并发推理会串行化。
 
 每次最多 100 个候选，问题最多 4000 字符，单片段最多 20000 字符，总候选文本最多 500000 字符；模型输入最多 512 token，若模型或已保存 tokenizer 的限制更小则遵从较小值，长内容会由 tokenizer 截断。原始证据文本和定位保持不变。输出必须是与候选一一对应的一维有限分数，格式错误或推理失败会明确报错。
 

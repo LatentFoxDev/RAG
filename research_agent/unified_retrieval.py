@@ -62,14 +62,6 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
         return results[page_id]
 
     for chunk in text_chunks:
-        text_rerank = (
-            {
-                "text_rerank_score": chunk["neural_score"],
-                "text_rerank_model": chunk.get("neural_model", "CrossEncoder"),
-            }
-            if "neural_score" in chunk
-            else {}
-        )
         page_id = chunk_page_id(chunk)
         match = {
             key: chunk[key] for key in ("section_path", "matched_sentence", "match_span") if key in chunk
@@ -86,7 +78,6 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
                 quote=chunk["text"],
                 chunk_id=chunk["id"],
                 chunk_locator=chunk["locator"],
-                **text_rerank,
                 **match,
             )
             key = page_id
@@ -105,7 +96,6 @@ def fuse_results(text_chunks, pages, visual_pages, image_pages, *, limit):
                 "chunk_id": chunk["id"],
                 "chunk_locator": chunk["locator"],
                 "ranks": {},
-                **text_rerank,
                 **match,
             }
         rankings["text"].append(key)

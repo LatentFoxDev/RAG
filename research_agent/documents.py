@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 import zipfile
@@ -9,6 +10,8 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Any
+
+from .db import Store, uid
 
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 MAX_EXPANDED_DOCUMENT_BYTES = 40 * 1024 * 1024
@@ -306,3 +309,66 @@ def chunk_text(text: str, chunk_size: int = 900, overlap: int = 120) -> list[dic
                 break
             start = end - overlap
     return chunks
+
+
+def add_document(
+    store: Store,
+    project_id: str,
+    data: dict,
+    *,
+    pdf_data: bytes | None = None,
+    pdf_pages: list[str] | None = None,
+) -> dict:
+    from .structured_chunks import section_chunks
+
+    signature = hashlib.sha256(data["content"].encode("utf-8")).hexdigest()
+    pdf_signature = hashlib.sha256(pdf_data).hexdigest() if pdf_data is not None else None
+    if pdf_data is not None and (not isinstance(pdf_pages, list) or not pdf_pages):
+        raise ValueError("保存 PDF 原件时必须提供完整的页面信息")
+    with store.lock:
+        for doc in store.list(project_id, "document"):
+            if doc.get("metadata", {}).get("sha256") == signature:
+                if pdf_data is None:
+                    return doc
+                asset = store.pdf_asset(project_id, doc["id"])
+                if asset and asset["sha256"] == pdf_signature:
+                    return doc
+        document_id = uid()
+        document = dict(
+            title=data["title"],
+            content=data["content"],
+            url=data.get("url", ""),
+            authors=data.get("authors", []),
+            year=data.get("year"),
+            kind=data.get("kind", "text"),
+            metadata={
+                **data.get("metadata", {}),
+                "sha256": signature,
+                "pdf_original_available": pdf_data is not None,
+            },
+        )
+        chunks = section_chunks(document["content"], document["kind"], document["metadata"])
+        if not chunks and pdf_data is None:
+            raise ValueError("资料没有可检索的正文")
+        records = [("document", document, document_id)]
+        for i, chunk in enumerate(chunks):
+            records.append(
+                (
+                    "chunk",
+                    dict(document_id=document_id, title=document["title"], **chunk),
+                    f"{document_id}-{i}",
+                )
+            )
+        if pdf_data is None:
+            return store.put_many(project_id, records)[0]
+        with store.connect() as conn:
+            result = store.put_many_in_transaction(conn, project_id, records)[0]
+            conn.execute(
+                "INSERT INTO pdf_assets VALUES (?,?,?,?,?)",
+                (project_id, document_id, pdf_signature, pdf_data, len(pdf_pages)),
+            )
+            conn.executemany(
+                "INSERT INTO pdf_pages VALUES (?,?,?,?)",
+                [(project_id, document_id, index, text) for index, text in enumerate(pdf_pages, 1)],
+            )
+            return result

@@ -66,19 +66,7 @@ class AnswerModel:
 
 
 @pytest.fixture
-def workspace(tmp_path, monkeypatch):
-    async def first_round(query, first_results, retrieve_round, model, limit):
-        return {
-            "results": first_results[:limit],
-            "trace": {
-                "status": "completed",
-                "stop_reason": "model_judged_covered",
-                "rounds": [],
-                "aspects": [],
-            },
-        }
-
-    monkeypatch.setattr("research_agent.multi_round_retrieval.multi_round_search", first_round)
+def workspace(tmp_path):
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
@@ -104,6 +92,86 @@ def answer(client, pid, snapshot):
     return client.post(f"/api/projects/{pid}/answer-from-retrieval", json={"snapshot_id": snapshot})
 
 
+def test_delete_conversation_is_scoped_and_removes_all_its_snapshots(workspace):
+    client, app, pid, doc, _ = workspace
+    base = f"/api/projects/{pid}"
+    other = app.state.store.create_project("另一个课题", "测试")["id"]
+    first, second = [client.post(f"{base}/conversations").json()["id"] for _ in range(2)]
+
+    def search(cid):
+        return client.post(
+            f"{base}/retrieve/unified", json={"conversation_id": cid, "query": "context"}
+        ).json()["snapshot_id"]
+
+    answered = search(first)
+    assert answer(client, pid, answered).is_success
+    pending = search(first)
+    app.state.store.save_chat(pid, second, "问题", {"answer": "保留"})
+    keep = search(second)
+    assert client.delete(f"/api/projects/{other}/conversations/{first}").status_code == 404
+    assert client.delete(f"{base}/conversations/{doc['id']}").status_code == 404
+    assert client.delete(f"{base}/conversations/{first}").is_success
+    assert client.delete(f"{base}/conversations/{first}").status_code == 404
+    for snapshot in (answered, pending):
+        assert answer(client, pid, snapshot).status_code == 404
+    assert client.get(f"{base}/conversations/{second}/retrieval").json()["snapshot_id"] == keep
+    data = client.get(f"{base}/workspace").json()
+    assert [c["id"] for c in data["conversations"]] == [second]
+    assert [m["content"] for m in data["messages"]] == ["问题", "保留"]
+    assert [d["id"] for d in data["documents"]] == [doc["id"]]
+
+
+def test_delete_legacy_keeps_independent_search_and_named_conversation(workspace):
+    client, app, pid, _, _ = workspace
+    base = f"/api/projects/{pid}/conversations"
+    cid = client.post(base).json()["id"]
+    app.state.store.save_chat(pid, cid, "问题", {"answer": "保留"})
+    app.state.store.put(pid, "message", {"role": "user", "content": "旧消息"})
+    sid = retrieve(client, pid)["snapshot_id"]
+    assert answer(client, pid, sid).is_success
+    other = retrieve(client, pid)["snapshot_id"]
+    assert client.delete(f"{base}/legacy").is_success
+    assert client.delete(f"{base}/legacy").status_code == 404
+    assert answer(client, pid, sid).status_code == 404
+    assert [m["conversation_id"] for m in app.state.store.list(pid, "message")] == [cid, cid]
+    assert [s["id"] for s in app.state.store.list(pid, "retrieval_snapshot")] == [other]
+
+
+def test_delete_project_removes_assets_and_indexes_only_in_its_scope(workspace):
+    client, app, pid, doc, _ = workspace
+    store = app.state.store
+    other = store.create_project("保留课题", "测试")["id"]
+    other_doc = client.post(
+        f"/api/projects/{other}/documents", json={"title": "保留", "content": TEXT}
+    ).json()
+    chunk = store.list(pid, "chunk")[0]["id"]
+    with store.connect() as conn:
+        for project, document in ((pid, doc["id"]), (other, other_doc["id"])):
+            args = (project, document)
+            conn.execute("INSERT INTO pdf_assets VALUES (?, ?, 'hash', X'00', 1)", args)
+            conn.execute("INSERT INTO pdf_pages VALUES (?, ?, 1, 'text')", args)
+            conn.execute("INSERT INTO visual_page_vectors VALUES (?, ?, 1, 'm', 'h', 'r', 'i', '[]')", args)
+            conn.execute(
+                "INSERT INTO visual_page_multivectors VALUES (?, ?, 1, 'm', 'h', 'r', 'i', 1, 1, X'00')",
+                args,
+            )
+    assert client.delete(f"/api/projects/{pid}").is_success
+    assert client.delete(f"/api/projects/{pid}").status_code == 404
+    assert client.get(f"/api/projects/{pid}/workspace").status_code == 404
+    assert client.get(f"/api/projects/{other}/workspace").json()["documents"][0]["id"] == other_doc["id"]
+    with store.connect() as conn:
+        for table in (
+            "records",
+            "pdf_assets",
+            "pdf_pages",
+            "visual_page_vectors",
+            "visual_page_multivectors",
+        ):
+            assert conn.execute(f"SELECT DISTINCT project_id FROM {table}").fetchall() == [(other,)]
+        assert not conn.execute("SELECT 1 FROM chunk_lexical_stats WHERE chunk_id=?", (chunk,)).fetchone()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_answer_uses_exact_snapshot_without_retrieving_and_replays_after_restart(workspace, monkeypatch):
     client, app, pid, doc, model = workspace
     retrieval = retrieve(client, pid)
@@ -111,7 +179,7 @@ def test_answer_uses_exact_snapshot_without_retrieving_and_replays_after_restart
     async def forbidden(*args, **kwargs):
         pytest.fail("Answering an existing snapshot must not retrieve again")
 
-    monkeypatch.setattr(app.state.engine, "retrieve", forbidden)
+    monkeypatch.setattr(app.state.text_retrieval, "retrieve", forbidden)
     response = answer(client, pid, retrieval["snapshot_id"])
     assert response.status_code == 200, response.text
     data = response.json()
@@ -244,11 +312,14 @@ def test_concurrent_duplicate_cannot_call_model_twice(workspace):
 def test_document_change_during_retrieval_cannot_produce_a_snapshot(workspace, monkeypatch):
     client, app, pid, doc, model = workspace
 
-    async def changing_round(query, first_results, retrieve_round, model, limit):
-        app.state.store.update(pid, "document", doc["id"], {"title": "Changed while searching"})
-        return {"results": first_results[:limit], "trace": {"stop_reason": "model_judged_covered"}}
+    retrieve = app.state.text_retrieval.retrieve
 
-    monkeypatch.setattr("research_agent.multi_round_retrieval.multi_round_search", changing_round)
+    async def changing_retrieve(*args, **kwargs):
+        results = await retrieve(*args, **kwargs)
+        app.state.store.update(pid, "document", doc["id"], {"title": "Changed while searching"})
+        return results
+
+    monkeypatch.setattr(app.state.text_retrieval, "retrieve", changing_retrieve)
     response = client.post(f"/api/projects/{pid}/retrieve/unified", json={"query": "information"})
     assert response.status_code == 409, response.text
     assert app.state.store.list(pid, "retrieval_snapshot") == []
@@ -322,7 +393,7 @@ def test_saved_pdf_candidates_bind_real_page_or_text_without_retrieval(workspace
     async def forbidden(*args, **kwargs):
         pytest.fail("PDF answer attempted to retrieve")
 
-    monkeypatch.setattr(app.state.engine, "retrieve", forbidden)
+    monkeypatch.setattr(app.state.text_retrieval, "retrieve", forbidden)
     response = answer(client, pid, sid)
     assert response.status_code == 200, response.text
     data = response.json()
@@ -336,6 +407,60 @@ def test_saved_pdf_candidates_bind_real_page_or_text_without_retrieval(workspace
         assert data["used_sources"][0]["kind"] == "page_text"
         assert not model.calls[0][1].get("images")
         assert data["citations"][0]["document_id"] == uploaded["id"]
+
+
+@pytest.mark.parametrize(
+    "vision, page_count, blank_page",
+    [
+        (True, 6, None),
+        (False, 6, None),
+        (True, 10, 5),
+        (False, 10, 5),
+    ],
+)
+def test_pdf_evidence_keeps_ranked_pages_up_to_the_total_limit(workspace, vision, page_count, blank_page):
+    client, app, pid, _, model = workspace
+    buffer = BytesIO()
+    canvas = Canvas(buffer, pagesize=(300, 300), invariant=1)
+    for page in range(1, page_count + 1):
+        if page != blank_page:
+            canvas.drawString(10, 200, f"Original evidence from page {page}.")
+        canvas.showPage()
+    canvas.save()
+    uploaded = client.post(
+        f"/api/projects/{pid}/documents/upload",
+        files={"file": ("paper.pdf", buffer.getvalue(), "application/pdf")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    doc_id = uploaded.json()["id"]
+    ranked_pages = list(range(page_count, 0, -1))
+    expected_pages = [page for page in ranked_pages if vision or page != blank_page][:8]
+    sid = create_snapshot(
+        app.state.store,
+        pid,
+        "What evidence is in the paper?",
+        [{"id": f"{doc_id}:p{page}", "kind": "page"} for page in ranked_pages],
+        {},
+        corpus_revision(app.state.store, pid),
+    )["id"]
+    if vision:
+        app.state.settings.model_base_url = "https://api.deepseek.com/v1"
+        app.state.settings.model_name = "deepseek-flash"
+
+    response = answer(client, pid, sid)
+    assert response.status_code == 200, response.text
+    payload, kwargs = model.calls[0]
+    sources = payload["sources"]
+    assert [source["page_number"] for source in sources] == expected_pages
+    expected_ids = [f"P{i}" for i in range(1, len(expected_pages) + 1)]
+    assert [source["source_id"] for source in sources] == expected_ids
+    assert [source["text"].strip() for source in sources] == [
+        "" if page == blank_page else f"Original evidence from page {page}." for page in expected_pages
+    ]
+    image_ids = [source_id for source_id, _ in kwargs.get("images", [])]
+    assert image_ids == (expected_ids if vision else [])
+    assert [source["source_id"] for source in sources if source["kind"] == "page_image"] == image_ids
+    assert response.json()["used_sources"] == sources
 
 
 def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, monkeypatch):
@@ -378,7 +503,7 @@ def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, mon
             assert passages[3] not in text
             return [1.0]
 
-    monkeypatch.setattr(app.state.engine, "retrieve", ordered_chunks)
+    monkeypatch.setattr(app.state.text_retrieval, "retrieve", ordered_chunks)
     app.state.multimodal_reranker = Reranker()
     batch = retrieve(client, pid)
     (page,) = batch["results"]
@@ -389,7 +514,7 @@ def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, mon
     async def forbidden(*args, **kwargs):
         pytest.fail("Answering should reuse the saved candidate")
 
-    monkeypatch.setattr(app.state.engine, "retrieve", forbidden)
+    monkeypatch.setattr(app.state.text_retrieval, "retrieve", forbidden)
     response = answer(client, pid, batch["snapshot_id"])
     assert response.status_code == 200, response.text
     (used_page,) = response.json()["used_sources"]
@@ -397,3 +522,50 @@ def test_three_page_excerpts_reach_reranking_and_the_saved_answer(workspace, mon
     assert used_page["text_evidence"] == page["text_evidence"]
     for payload, _ in model.calls:
         assert payload["sources"][0]["text_evidence"] == page["text_evidence"]
+
+
+def test_conversations_scope_snapshots_and_restore_only_current_evidence(workspace):
+    client, app, pid, _, model = workspace
+    base = f"/api/projects/{pid}"
+    first, second = [client.post(f"{base}/conversations").json()["id"] for _ in range(2)]
+    other = client.post("/api/projects", json={"title": "其他课题", "question": "资料"}).json()["id"]
+    for path, body in [
+        ("retrieve/unified", {"query": "context"}),
+        ("chat", {"message": "context"}),
+    ]:
+        response = client.post(f"/api/projects/{other}/{path}", json={**body, "conversation_id": first})
+        assert response.status_code == 404
+    assert client.get(f"/api/projects/{other}/conversations/{first}/retrieval").status_code == 404
+    assert not model.calls
+
+    def search(cid, question):
+        response = client.post(f"{base}/retrieve/unified", json={"conversation_id": cid, "query": question})
+        assert response.status_code == 200, response.text
+        return response.json()["snapshot_id"]
+
+    sid = search(first, "context information")
+    next_sid = search(second, "information")
+    with TestClient(create_app(app.state.settings, model)) as restarted:
+        pending = restarted.get(f"{base}/conversations/{first}/retrieval").json()
+        assert pending["snapshot_id"] == sid and pending["question"] == "context information"
+    assert answer(client, pid, sid).status_code == 200
+    assert client.get(f"{base}/conversations/{first}/retrieval").json() is None
+    assert answer(client, pid, next_sid).status_code == 200
+    assert model.calls[2][0]["history"] == []
+    sid = search(first, "beginning context")
+    assert answer(client, pid, sid).status_code == 200
+    assert answer(client, pid, sid).status_code == 200
+    assert [m["content"] for m in model.calls[4][0]["history"] if m["role"] == "user"] == [
+        "context information"
+    ]
+    backup = client.get(f"{base}/export").json()
+    assert [m["conversation_id"] for m in backup["messages"]] == [first, first, second, second, first, first]
+    assert [c["title"] for c in backup["conversations"]] == ["context information", "information"]
+    assert all("pending_snapshot_id" not in c for c in backup["conversations"])
+
+    search(first, "new context")
+    client.post(f"{base}/documents", json={"title": "补充资料", "content": "other context"})
+    assert client.get(f"{base}/conversations/{first}/retrieval").json() == {
+        "question": "new context",
+        "stale": True,
+    }

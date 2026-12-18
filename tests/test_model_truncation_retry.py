@@ -6,7 +6,7 @@ import pytest
 
 from research_agent.config import Settings
 from research_agent.llm import BudgetExceeded, ModelClient, ModelError
-from research_agent.schemas import PlanOutput
+from research_agent.schemas import AnswerOutput
 
 
 def response(finish, content, tokens=10):
@@ -35,15 +35,15 @@ def test_length_retry_discards_partial_and_accounts_for_both_calls(tmp_path):
     def handler(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
-            return response("length", '{"questions":["incomplete', tokens=20)
-        return response("stop", '{"questions":["complete"],"queries":[]}', tokens=30)
+            return response("length", '{"answer":"incomplete', tokens=20)
+        return response("stop", '{"answer":"complete","evidence":[]}', tokens=30)
 
     result = asyncio.run(
         client(tmp_path, handler).structured(
-            "task", {"source": "unchanged"}, PlanOutput, lambda: reservations.append(1), usage.append
+            "task", {"source": "unchanged"}, AnswerOutput, lambda: reservations.append(1), usage.append
         )
     )
-    assert result.questions == ["complete"]
+    assert result.answer == "complete"
     assert len(requests) == len(reservations) == 2
     assert usage == [20, 30]
     assert requests[1]["messages"][:2] == requests[0]["messages"]
@@ -56,10 +56,10 @@ def test_two_truncated_attempts_fail_without_partial_result(tmp_path):
 
     def handler(request):
         calls.append(request)
-        return response("length", '{"questions":["partial')
+        return response("length", '{"answer":"partial')
 
     with pytest.raises(ModelError, match="未得到完整结果"):
-        asyncio.run(client(tmp_path, handler).structured("task", {}, PlanOutput))
+        asyncio.run(client(tmp_path, handler).structured("task", {}, AnswerOutput))
     assert len(calls) == 2
 
 
@@ -76,7 +76,7 @@ def test_truncation_retry_respects_budget_before_second_request(tmp_path):
         reserved.append(1)
 
     with pytest.raises(BudgetExceeded):
-        asyncio.run(client(tmp_path, handler).structured("task", {}, PlanOutput, reserve, usage.append))
+        asyncio.run(client(tmp_path, handler).structured("task", {}, AnswerOutput, reserve, usage.append))
     assert len(calls) == 1
     assert usage == [19]
 
@@ -87,7 +87,7 @@ def test_deepseek_thinking_is_explicit_and_never_sent_by_default(tmp_path, mode)
 
     def handler(request):
         requests.append(json.loads(request.content))
-        return response("stop", '{"questions":["complete"],"queries":[]}')
+        return response("stop", '{"answer":"complete","evidence":[]}')
 
     settings = Settings(
         data_dir=tmp_path,
@@ -96,7 +96,7 @@ def test_deepseek_thinking_is_explicit_and_never_sent_by_default(tmp_path, mode)
         model_api_key="fixture",
         model_deepseek_thinking=mode,
     )
-    asyncio.run(ModelClient(settings, httpx.MockTransport(handler)).structured("task", {}, PlanOutput))
+    asyncio.run(ModelClient(settings, httpx.MockTransport(handler)).structured("task", {}, AnswerOutput))
     if mode == "default":
         assert "thinking" not in requests[0]
     else:
@@ -119,7 +119,7 @@ def test_explicit_deepseek_setting_refuses_nonofficial_endpoint(tmp_path, endpoi
     with pytest.raises(ModelError, match="官方 HTTPS"):
         asyncio.run(
             ModelClient(settings, httpx.MockTransport(lambda req: calls.append(req))).structured(
-                "task", {}, PlanOutput
+                "task", {}, AnswerOutput
             )
         )
     assert not calls

@@ -51,7 +51,7 @@ test('real API retrieval diagnostics: filters, provenance and missing embedding 
   await page.getByRole('button', { name: '检索资料', exact: true }).click();
   const diagnostic = page.getByRole('region', { name: '本次检索诊断', exact: true });
   await expect(diagnostic).toContainText('年份未知的资料已被年份筛选排除。');
-  await expect(diagnostic).toContainText('未应用配置的学习排序器或 CrossEncoder');
+  await expect(diagnostic).toContainText('未应用轻量特征排序器');
   const result = page.getByRole('button', { name: /相关片段 1/ });
   await expect(result).toContainText('2024 检索记录');
   await expect(result).toContainText('BM25 排名');

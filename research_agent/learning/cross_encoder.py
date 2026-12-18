@@ -158,7 +158,7 @@ def train_cross_encoder(
         "warnings": overlap_warnings(parts)
         + [
             "训练损失使用二元标签：label>0 转为 1；排名评估保留原始 0 至 3 的等级。",
-            "将 model/ 目录配置为 RESEARCH_CROSS_ENCODER_PATH 可启用本地推理；不能作为 JSON ranker 加载。",
+            "可用 research_agent.neural_ranker.rerank_local 对固定候选做离线排序评估。",
             "GPU 运算可能非完全确定；固定 seed 不保证跨硬件逐位一致。",
         ],
         "versions": {
